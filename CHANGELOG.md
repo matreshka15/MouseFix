@@ -2,6 +2,24 @@
 
 MouseFix ships through the Microsoft Store. This file records what changed in the source.
 
+## 1.0.10 — 2026-11-26
+
+- Fix a stuck-button race when a slow click's replay overlaps the next release: a physical up now waits behind the injected replay batch.
+- Keep the review prompt retryable if the dialog cannot be shown; ignore a backwards system clock.
+- Inject queued input in whole batches and count overflow instead of silently truncating.
+- Release every button on exit so no target window is left thinking a button is held.
+- Center the custom-threshold box on the monitor under the cursor.
+- 53 test groups, 229 assertions, all passing.
+
+中文
+
+- 修复慢点击重放与下一次松开重叠时的卡键竞态：物理松开会等待注入的重放批次发完。
+- 评价弹窗打不开时不再算作已提示；系统时钟回拨不再误触发弹窗。
+- 注入队列按整批写入或整批丢弃，溢出计数不再静默截断。
+- 退出时给每个按键补发一次松开，目标窗口不会停留在按住状态。
+- 自定义阈值输入框改为在鼠标所在显示器居中。
+- 53 组、229 项单测全部通过。
+
 ## 1.0.9 — 2026-11-24
 
 - Smart Drag is a per-button setting now, and it starts on the left button only. An install coming from an older version keeps Smart Drag on the left button and turns it off everywhere else.

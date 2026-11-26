@@ -77,7 +77,7 @@ There's also a legacy build: v1.0.4 on the [Releases](https://github.com/matresh
 
 Every mouse ages differently, so left, right, middle, X1, X2, and the wheel each get their own threshold, adjustable from 1 to 200 ms.
 
-Since 1.0.9, Smart Drag protection can be switched on or off per button. By default it's on for the left button only.
+Since 1.0.9, Smart Drag protection can be switched on or off per button. By default it's on for the left button only. If a gesture tool starts a program when a button is released, turn Smart Drag off for that button; the delayed release can keep the launched window from taking the foreground.
 
 <img src="assets/presets-en.jpg" alt="MouseFix threshold presets" width="100%">
 
