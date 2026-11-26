@@ -843,6 +843,12 @@ int main(void)
                   "Both events belong to the left button");
         }
 
+        /* Model a normal run: the worker has already sent the replay by the
+           time the next release arrives. */
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].replayInflight,
+              "replay marked in flight");
+        manager.buttons[MOUSE_BUTTON_LEFT].replayInflight = false;
+
         MouseEvent final_up = down;
         final_up.is_down = false;
         final_up.timestamp = t + 430000; /* 100ms after the replay press */
@@ -1233,6 +1239,81 @@ int main(void)
         in.now_unix_seconds = 1900000000ULL; /* clock moved backwards */
         CHECK(!review_should_prompt(&in), "no prompt on a backwards clock");
     }
+
+    /* Slow click followed by a press whose up arrives before the injected
+       replay. Without the gate the target sees UP, UP, DOWN and the button
+       appears held until the next click. */
+    TEST("Replay race: physical UP waits for the replayed batch");
+    debounce_reset_statistics(&manager);
+    clear_queue(&manager);
+    debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, true);
+    debounce_set_smart_drag(&manager, MOUSE_BUTTON_LEFT, true);
+    debounce_set_threshold(&manager, MOUSE_BUTTON_LEFT, 50, 1, 200);
+    {
+        uint64_t t = 203000000ULL;
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.timestamp = t;
+        down.is_down = true;
+        down.x = 10;
+        down.y = 10;
+        CHECK(!debounce_process_event(&manager, &down), "first DOWN passes");
+
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = t + 300000; /* slow click, no move */
+        CHECK(debounce_process_event(&manager, &up), "slow UP held");
+
+        MouseEvent next_down = down;
+        next_down.timestamp = t + 330000;
+        CHECK(debounce_process_event(&manager, &next_down),
+              "press inside the confirm window swallowed");
+        CHECK(manager.inject_count == 2, "replay UP+DOWN queued");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].replayInflight,
+              "replay is in flight");
+
+        clear_queue(&manager); /* the worker took the batch but is slow */
+
+        MouseEvent final_up = down;
+        final_up.is_down = false;
+        final_up.timestamp = t + 340000;
+        CHECK(debounce_process_event(&manager, &final_up),
+              "physical UP is held behind the replay");
+        CHECK(manager.inject_count == 0, "no out-of-order UP queued");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].upGated,
+              "UP is marked gated");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED,
+              "state stays PRESSED while gated");
+
+        manager.buttons[MOUSE_BUTTON_LEFT].replayInflight = false; /* worker done */
+        debounce_check_deferred_releases(&manager);
+        CHECK(manager.inject_count == 1, "gated UP queued after the replay");
+        if (manager.inject_count == 1)
+            CHECK(manager.inject_queue[0].input.mi.dwFlags == MOUSEEVENTF_LEFTUP,
+                  "queued event is LEFTUP");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "state IDLE after the gated release");
+        CHECK(!manager.buttons[MOUSE_BUTTON_LEFT].upGated, "gate cleared");
+    }
+    debounce_reset_statistics(&manager);
+
+    TEST("Replay stall timeout releases the gated UP");
+    debounce_reset_statistics(&manager);
+    clear_queue(&manager);
+    {
+        manager.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
+        manager.buttons[MOUSE_BUTTON_LEFT].upGated = true;
+        manager.buttons[MOUSE_BUTTON_LEFT].replayInflight = true;
+        manager.buttons[MOUSE_BUTTON_LEFT].gatedUpTime =
+            debounce_get_timestamp(&manager) - 1100000ULL; /* 1.1s ago */
+        debounce_check_deferred_releases(&manager);
+        CHECK(manager.inject_count == 1, "UP released after the stall timeout");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "state reset after the timeout");
+        CHECK(!manager.buttons[MOUSE_BUTTON_LEFT].upGated,
+              "gate cleared after the timeout");
+    }
+    debounce_reset_statistics(&manager);
 
     /* Summary */
     printf("\n================================================\n");

@@ -57,7 +57,13 @@ typedef struct
     bool isMonitored;
     bool smartDragEnabled;
     bool releaseWasDrag;
-    uint8_t _padding[1];
+    /* A replayed up+down batch is queued or being sent. While it is in
+       flight, a physical up must wait behind it or the target sees the
+       events out of order and the button looks held. */
+    bool replayInflight;
+    uint64_t gatedUpTime;
+    bool upGated;
+    uint8_t _padding[5];
 } __declspec(align(64)) ButtonDebounceData;
 
 /* Cap on pending injected events. Only a drag release plus a replayed press
@@ -70,6 +76,8 @@ typedef struct
 {
     INPUT input;
     MouseButton button;
+    /* Set on the replayed press: sending this entry ends the replay. */
+    bool completes_replay;
 } DebounceInjectEntry;
 
 /* One button's settings, read under the manager lock. The UI and the
@@ -98,6 +106,7 @@ typedef struct
     HANDLE inject_thread;
     volatile LONG inject_stop;
     int inject_count;
+    uint32_t droppedBatches;
     DebounceInjectEntry inject_queue[DEBOUNCE_INJECT_QUEUE_CAP];
     UINT (WINAPI *send_input)(UINT, LPINPUT, int);
 
@@ -124,5 +133,5 @@ void debounce_reset_statistics(DebounceManager *manager);
 void debounce_check_deferred_releases(DebounceManager *manager);
 bool debounce_has_pending_releases(DebounceManager *manager);
 void debounce_flush_pending_releases(DebounceManager *manager);
-void debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count);
+bool debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count);
 uint64_t debounce_get_timestamp(DebounceManager *manager);
