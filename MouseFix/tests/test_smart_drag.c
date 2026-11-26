@@ -1359,6 +1359,60 @@ int main(void)
     debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, true);
     debounce_reset_statistics(&manager);
 
+    TEST("Queue overflow drops a whole replay and resets the button");
+    debounce_reset_statistics(&manager);
+    clear_queue(&manager);
+    debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, true);
+    debounce_set_smart_drag(&manager, MOUSE_BUTTON_LEFT, true);
+    manager.inject_count = DEBOUNCE_INJECT_QUEUE_CAP - 1;
+    manager.droppedBatches = 0;
+    {
+        uint64_t t = 207000000ULL;
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.timestamp = t;
+        down.is_down = true;
+        down.x = 10;
+        down.y = 10;
+        debounce_process_event(&manager, &down);
+
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = t + 300000;
+        debounce_process_event(&manager, &up);
+
+        MouseEvent next_down = down;
+        next_down.timestamp = t + 330000;
+        CHECK(debounce_process_event(&manager, &next_down),
+              "press swallowed even when the queue is full");
+        CHECK(manager.inject_count == DEBOUNCE_INJECT_QUEUE_CAP - 1,
+              "queue not partially written");
+        CHECK(manager.droppedBatches == 1, "dropped batch counted");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "state reset after the drop");
+        CHECK(!manager.buttons[MOUSE_BUTTON_LEFT].replayInflight,
+              "no phantom in-flight replay");
+    }
+    clear_queue(&manager);
+    debounce_reset_statistics(&manager);
+
+    TEST("Queue overflow on a held release is counted");
+    debounce_reset_statistics(&manager);
+    clear_queue(&manager);
+    {
+        manager.inject_count = DEBOUNCE_INJECT_QUEUE_CAP;
+        manager.droppedBatches = 0;
+        manager.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        manager.buttons[MOUSE_BUTTON_LEFT].confirmStartTime =
+            debounce_get_timestamp(&manager) - 200000ULL;
+        debounce_check_deferred_releases(&manager);
+        CHECK(manager.droppedBatches == 1, "dropped release counted");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "state released");
+    }
+    clear_queue(&manager);
+    debounce_reset_statistics(&manager);
+
     /* Summary */
     printf("\n================================================\n");
     printf("Result: %d/%d checks passed in %d tests", pass_count, check_count, test_count);

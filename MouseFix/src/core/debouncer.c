@@ -276,17 +276,29 @@ static void debounce_enqueue_inputs(DebounceManager *manager, const INPUT *input
     if (!manager->inject_thread && !MOUSEFIX_TESTING)
         return;
 
+    /* Write the whole batch or none of it. A partial batch (an up without
+       its down, say) would leave the target in a state MouseFix cannot see;
+       dropping and counting is the honest failure. */
+    bool queued = false;
     EnterCriticalSection(&manager->inject_cs);
-    for (int i = 0; i < count && manager->inject_count < DEBOUNCE_INJECT_QUEUE_CAP; i++)
+    if (manager->inject_count + count <= DEBOUNCE_INJECT_QUEUE_CAP)
     {
-        manager->inject_queue[manager->inject_count].input = inputs[i];
-        manager->inject_queue[manager->inject_count].button = buttons ? buttons[i] : MOUSE_BUTTON_UNKNOWN;
-        manager->inject_queue[manager->inject_count].completes_replay = false;
-        manager->inject_count++;
+        for (int i = 0; i < count; i++)
+        {
+            manager->inject_queue[manager->inject_count].input = inputs[i];
+            manager->inject_queue[manager->inject_count].button = buttons ? buttons[i] : MOUSE_BUTTON_UNKNOWN;
+            manager->inject_queue[manager->inject_count].completes_replay = false;
+            manager->inject_count++;
+        }
+        queued = true;
+    }
+    else
+    {
+        manager->droppedBatches++;
     }
     LeaveCriticalSection(&manager->inject_cs);
 
-    if (manager->inject_event)
+    if (queued && manager->inject_event)
         SetEvent(manager->inject_event);
 }
 
