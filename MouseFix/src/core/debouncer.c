@@ -64,6 +64,18 @@ static uint64_t timestamp_to_ms(uint64_t timestamp)
     return timestamp / 1000;
 }
 
+/* Fill an INPUT for a mouse event MouseFix injects. Every injected event
+   carries the magic tag so harnesses can tell a replay from their own
+   synthetic input. */
+static void fill_mouse_input(INPUT *input, DWORD flags, DWORD mouse_data)
+{
+    memset(input, 0, sizeof(*input));
+    input->type = INPUT_MOUSE;
+    input->mi.dwFlags = flags;
+    input->mi.mouseData = mouse_data;
+    input->mi.dwExtraInfo = MOUSEFIX_INJECT_MAGIC;
+}
+
 /* Fill an INPUT for releasing one button. Returns false for wheel. */
 static bool get_button_up(MouseButton button, DWORD *flags, DWORD *mouse_data)
 {
@@ -137,10 +149,7 @@ static bool take_pending_release_locked(DebounceManager *manager, MouseButton bu
     if (!get_button_up(button, &flags, &mouse_data))
         return false;
 
-    memset(input, 0, sizeof(*input));
-    input->type = INPUT_MOUSE;
-    input->mi.dwFlags = flags;
-    input->mi.mouseData = mouse_data;
+    fill_mouse_input(input, flags, mouse_data);
     return true;
 }
 
@@ -502,13 +511,9 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
         if (get_button_up(event->button, &up_flags, &up_data) &&
             get_button_down(event->button, &down_flags, &down_data))
         {
-            INPUT inputs[2] = {0};
-            inputs[0].type = INPUT_MOUSE;
-            inputs[0].mi.dwFlags = up_flags;
-            inputs[0].mi.mouseData = up_data;
-            inputs[1].type = INPUT_MOUSE;
-            inputs[1].mi.dwFlags = down_flags;
-            inputs[1].mi.mouseData = down_data;
+            INPUT inputs[2];
+            fill_mouse_input(&inputs[0], up_flags, up_data);
+            fill_mouse_input(&inputs[1], down_flags, down_data);
             MouseButton buttons[2] = { event->button, event->button };
             debounce_enqueue_inputs(manager, inputs, buttons, 2);
         }
@@ -542,9 +547,7 @@ void debounce_check_deferred_releases(DebounceManager *manager)
                 data->releaseWasDrag = false;
                 if (get_button_up((MouseButton)i, &flags, &mouse_data))
                 {
-                    inputs[count].type = INPUT_MOUSE;
-                    inputs[count].mi.dwFlags = flags;
-                    inputs[count].mi.mouseData = mouse_data;
+                    fill_mouse_input(&inputs[count], flags, mouse_data);
                     buttons[count] = (MouseButton)i;
                     count++;
                 }

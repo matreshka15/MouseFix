@@ -36,6 +36,7 @@ static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lPara
 				event.x = pdata->pt.x;
 				event.y = pdata->pt.y;
 				event.is_injected = (pdata->flags & LLMHF_INJECTED) || (pdata->flags & LLMHF_LOWER_IL_INJECTED);
+				event.extra_info = (uintptr_t)pdata->dwExtraInfo;
 
 				LRESULT result = manager->callback(&event, manager->user_data);
 				if (result != 0)

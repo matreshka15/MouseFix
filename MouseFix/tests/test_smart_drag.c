@@ -1173,6 +1173,42 @@ int main(void)
           "Original downTime kept");
     debounce_reset_statistics(&manager);
 
+    /* The replay batch must be identifiable by a test hook: the driver's
+       synthetic input and MouseFix's own replay are both LLMHF_INJECTED,
+       so the tag is the only reliable distinction. */
+    TEST("Injected inputs carry the MouseFix tag");
+    debounce_reset_statistics(&manager);
+    clear_queue(&manager);
+    {
+        uint64_t t = 201000000ULL;
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.timestamp = t;
+        down.is_down = true;
+        down.x = 10;
+        down.y = 10;
+        debounce_process_event(&manager, &down);
+
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = t + 300000; /* slow click, no move */
+        debounce_process_event(&manager, &up);
+
+        MouseEvent next_down = down;
+        next_down.timestamp = t + 330000;
+        debounce_process_event(&manager, &next_down); /* triggers replay */
+
+        CHECK(manager.inject_count == 2, "replay UP+DOWN queued");
+        if (manager.inject_count == 2)
+        {
+            CHECK(manager.inject_queue[0].input.mi.dwExtraInfo == MOUSEFIX_INJECT_MAGIC,
+                  "replay UP is tagged");
+            CHECK(manager.inject_queue[1].input.mi.dwExtraInfo == MOUSEFIX_INJECT_MAGIC,
+                  "replay DOWN is tagged");
+        }
+    }
+    debounce_reset_statistics(&manager);
+
     /* Summary */
     printf("\n================================================\n");
     printf("Result: %d/%d checks passed in %d tests", pass_count, check_count, test_count);
