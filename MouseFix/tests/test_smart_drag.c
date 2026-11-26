@@ -1315,6 +1315,50 @@ int main(void)
     }
     debounce_reset_statistics(&manager);
 
+    TEST("set_monitored(false) flushes a gated UP");
+    debounce_reset_statistics(&manager);
+    clear_queue(&manager);
+    debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, true);
+    debounce_set_smart_drag(&manager, MOUSE_BUTTON_LEFT, true);
+    debounce_set_threshold(&manager, MOUSE_BUTTON_LEFT, 50, 1, 200);
+    {
+        uint64_t t = 205000000ULL;
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.timestamp = t;
+        down.is_down = true;
+        down.x = 10;
+        down.y = 10;
+        debounce_process_event(&manager, &down);
+
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = t + 300000;
+        debounce_process_event(&manager, &up); /* held */
+
+        MouseEvent next_down = down;
+        next_down.timestamp = t + 330000;
+        debounce_process_event(&manager, &next_down); /* replay queued */
+        clear_queue(&manager);
+
+        MouseEvent final_up = down;
+        final_up.is_down = false;
+        final_up.timestamp = t + 340000;
+        CHECK(debounce_process_event(&manager, &final_up), "UP gated");
+
+        debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, false);
+        CHECK(manager.inject_count == 1, "gated UP queued on disable");
+        if (manager.inject_count == 1)
+            CHECK(manager.inject_queue[0].input.mi.dwFlags == MOUSEEVENTF_LEFTUP,
+                  "queued event is LEFTUP");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "state reset on disable");
+        CHECK(!manager.buttons[MOUSE_BUTTON_LEFT].upGated,
+              "gate cleared on disable");
+    }
+    debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, true);
+    debounce_reset_statistics(&manager);
+
     /* Summary */
     printf("\n================================================\n");
     printf("Result: %d/%d checks passed in %d tests", pass_count, check_count, test_count);

@@ -153,6 +153,27 @@ static bool take_pending_release_locked(DebounceManager *manager, MouseButton bu
     return true;
 }
 
+/* Take a gated physical release. Called with manager->cs held. The replay
+   batch is already queued ahead of this up, so enqueueing the up now keeps
+   the order. */
+static bool take_gated_release_locked(DebounceManager *manager, MouseButton button, INPUT *input)
+{
+    ButtonDebounceData *data = &manager->buttons[button];
+    if (!data->upGated)
+        return false;
+
+    data->upGated = false;
+    data->replayInflight = false;
+    data->state = BTN_STATE_IDLE;
+    data->releaseWasDrag = false;
+
+    DWORD flags, mouse_data;
+    if (!get_button_up(button, &flags, &mouse_data))
+        return false;
+    fill_mouse_input(input, flags, mouse_data);
+    return true;
+}
+
 /* Injection worker. SendInput is only ever called here (or via the shutdown
    flush, once the hook is off), because calling it from inside the low-level
    hook callback blocks the input queue and freezes the mouse until the
@@ -711,7 +732,11 @@ void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool 
        back: the physical up was swallowed, so send it or the OS keeps seeing
        the button as pressed. */
     if (!enabled)
+    {
         have_release = take_pending_release_locked(manager, button, &release);
+        if (!have_release)
+            have_release = take_gated_release_locked(manager, button, &release);
+    }
     LeaveCriticalSection(&manager->cs);
 
     if (have_release)
@@ -748,6 +773,8 @@ void debounce_set_monitored(DebounceManager *manager, MouseButton button, bool m
            physical up was swallowed, so send it before dropping the state or
            the OS keeps seeing the button as pressed. */
         have_release = take_pending_release_locked(manager, button, &release);
+        if (!have_release)
+            have_release = take_gated_release_locked(manager, button, &release);
         manager->buttons[button].state = BTN_STATE_IDLE;
         manager->buttons[button].releaseWasDrag = false;
         manager->buttons[button].wheelDirection = 0;
@@ -879,6 +906,11 @@ void debounce_reset_statistics(DebounceManager *manager)
     for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
     {
         if (take_pending_release_locked(manager, (MouseButton)i, &releases[release_count]))
+        {
+            release_buttons[release_count] = (MouseButton)i;
+            release_count++;
+        }
+        else if (take_gated_release_locked(manager, (MouseButton)i, &releases[release_count]))
         {
             release_buttons[release_count] = (MouseButton)i;
             release_count++;
