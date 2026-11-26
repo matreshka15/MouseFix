@@ -380,21 +380,53 @@ bool debounce_init(DebounceManager *manager)
     return true;
 }
 
+/* Stop the injection worker without touching the locks: the shutdown path
+   sends the final ups after this returns and needs the manager usable. */
+bool debounce_stop(DebounceManager *manager)
+{
+    if (!manager || !manager->inject_thread)
+        return true;
+
+    InterlockedExchange(&manager->inject_stop, 1);
+    if (manager->inject_event)
+        SetEvent(manager->inject_event);
+
+    DWORD wait = WaitForSingleObject(manager->inject_thread, 2000);
+    CloseHandle(manager->inject_thread);
+    manager->inject_thread = NULL;
+    return wait == WAIT_OBJECT_0;
+}
+
+/* Release every mouse button once. An extra up for a button that is already
+   up produces no window message, so this is safe unconditionally, and it
+   guarantees no target is left thinking a button is held. */
+void debounce_flush_all_ups(DebounceManager *manager)
+{
+    if (!manager || !manager->cs_ready)
+        return;
+
+    INPUT inputs[MOUSE_BUTTON_COUNT];
+    MouseButton buttons[MOUSE_BUTTON_COUNT];
+    int count = 0;
+    for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+    {
+        DWORD flags, mouse_data;
+        if (get_button_up((MouseButton)i, &flags, &mouse_data))
+        {
+            fill_mouse_input(&inputs[count], flags, mouse_data);
+            buttons[count] = (MouseButton)i;
+            count++;
+        }
+    }
+    debounce_inject_events(manager, inputs, buttons, count);
+}
+
 void debounce_cleanup(DebounceManager *manager)
 {
     if (!manager)
         return;
 
-    bool thread_stopped = true;
-    if (manager->inject_thread)
-    {
-        InterlockedExchange(&manager->inject_stop, 1);
-        SetEvent(manager->inject_event);
-        if (WaitForSingleObject(manager->inject_thread, 2000) != WAIT_OBJECT_0)
-            thread_stopped = false;
-        CloseHandle(manager->inject_thread);
-        manager->inject_thread = NULL;
-    }
+    bool thread_stopped = debounce_stop(manager);
     if (manager->inject_event)
     {
         CloseHandle(manager->inject_event);

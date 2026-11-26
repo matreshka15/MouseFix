@@ -1413,6 +1413,27 @@ int main(void)
     clear_queue(&manager);
     debounce_reset_statistics(&manager);
 
+    TEST("Shutdown sends one UP for every mouse button");
+    clear_queue(&manager);
+    captured_count = 0;
+    manager.send_input = stub_send_capture;
+    CHECK(debounce_stop(&manager), "stop is a no-op without a worker");
+    debounce_flush_all_ups(&manager);
+    CHECK(captured_count == 5, "five ups sent");
+    if (captured_count == 5)
+    {
+        CHECK(captured_inputs[0].mi.dwFlags == MOUSEEVENTF_LEFTUP, "left");
+        CHECK(captured_inputs[1].mi.dwFlags == MOUSEEVENTF_RIGHTUP, "right");
+        CHECK(captured_inputs[2].mi.dwFlags == MOUSEEVENTF_MIDDLEUP, "middle");
+        CHECK(captured_inputs[3].mi.dwFlags == MOUSEEVENTF_XUP &&
+              captured_inputs[3].mi.mouseData == XBUTTON1, "X1");
+        CHECK(captured_inputs[4].mi.dwFlags == MOUSEEVENTF_XUP &&
+              captured_inputs[4].mi.mouseData == XBUTTON2, "X2");
+        CHECK(captured_inputs[0].mi.dwExtraInfo == MOUSEFIX_INJECT_MAGIC,
+              "tagged");
+    }
+    manager.send_input = stub_send;
+
     /* Summary */
     printf("\n================================================\n");
     printf("Result: %d/%d checks passed in %d tests", pass_count, check_count, test_count);

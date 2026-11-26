@@ -317,8 +317,12 @@ static void ShutdownApp(void)
 	// Uninstall mouse hook
 	mouse_hook_uninstall(&g_app.mouse_hook);
 
-	// The hook is off, so any held-back release is now safe to send directly.
-	debounce_flush_pending_releases(&g_app.debounce);
+	// Stop the injector before the final ups so nothing can be sent after
+	// them. Every button gets an up: an extra up when the button is already
+	// up produces no window message, and a held/lost state is always cleared.
+	bool worker_stopped = debounce_stop(&g_app.debounce);
+	if (worker_stopped)
+		debounce_flush_all_ups(&g_app.debounce);
 
 	// Cleanup modules
 	debounce_cleanup(&g_app.debounce);

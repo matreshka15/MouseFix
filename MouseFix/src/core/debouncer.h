@@ -118,6 +118,8 @@ typedef struct
 
 bool debounce_init(DebounceManager *manager);
 void debounce_cleanup(DebounceManager *manager);
+bool debounce_stop(DebounceManager *manager);
+void debounce_flush_all_ups(DebounceManager *manager);
 bool debounce_process_event(DebounceManager *manager, const MouseEvent *event);
 void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool enabled);
 DebounceButtonConfig debounce_get_button_config(DebounceManager *manager, MouseButton button);
