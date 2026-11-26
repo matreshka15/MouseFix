@@ -4,6 +4,7 @@
 #include "../src/core/settings_migration.h"
 #include "../src/utils/review_prompt.h"
 #include "../src/utils/review_gate.h"
+#include "../src/ui/ui_geometry.h"
 #include "../src/utils/store_license.h"
 
 static int test_count = 0;
@@ -1433,6 +1434,19 @@ int main(void)
               "tagged");
     }
     manager.send_input = stub_send;
+
+    TEST("Input box centers in a negative-origin work area");
+    {
+        RECT work = {-1920, 0, 0, 1080};
+        POINT p = ui_center_in_workarea(&work, 320, 160);
+        CHECK(p.x == -1120 && p.y == 460, "second monitor centered");
+    }
+    TEST("Input box centers in the primary work area");
+    {
+        RECT work = {0, 0, 1920, 1040};
+        POINT p = ui_center_in_workarea(&work, 320, 160);
+        CHECK(p.x == 800 && p.y == 440, "primary centered");
+    }
 
     /* Summary */
     printf("\n================================================\n");

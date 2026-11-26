@@ -25,6 +25,7 @@
 #include "src/core/time_manager.h"
 #include "src/ui/tray_icon.h"
 #include "src/ui/context_menu.h"
+#include "src/ui/ui_geometry.h"
 #include "src/utils/logger.h"
 #include "src/utils/localization.h"
 #include "src/utils/store_license.h"
@@ -531,15 +532,22 @@ static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial
 
 	SetWindowLongPtr(hWnd, GWLP_USERDATA, (LONG_PTR)&state);
 
-	// Center the window
+	// Center the window on the monitor under the cursor, not always the primary
 	RECT rc;
 	GetWindowRect(hWnd, &rc);
-	int screenWidth = GetSystemMetrics(SM_CXSCREEN);
-	int screenHeight = GetSystemMetrics(SM_CYSCREEN);
-	SetWindowPos(hWnd, NULL,
-				 (screenWidth - (rc.right - rc.left)) / 2,
-				 (screenHeight - (rc.bottom - rc.top)) / 2,
-				 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+	POINT cursor;
+	GetCursorPos(&cursor);
+	HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+	MONITORINFO mi;
+	mi.cbSize = sizeof(mi);
+	if (GetMonitorInfoW(mon, &mi))
+	{
+		POINT target = ui_center_in_workarea(&mi.rcWork,
+											 rc.right - rc.left,
+											 rc.bottom - rc.top);
+		SetWindowPos(hWnd, NULL, target.x, target.y, 0, 0,
+					 SWP_NOSIZE | SWP_NOZORDER);
+	}
 
 	// Create label
 	HWND hLabel = CreateWindowExW(0, L"STATIC", prompt,
