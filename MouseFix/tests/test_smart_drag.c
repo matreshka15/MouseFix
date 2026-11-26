@@ -3,6 +3,7 @@
 #include "../src/core/debouncer.h"
 #include "../src/core/settings_migration.h"
 #include "../src/utils/review_prompt.h"
+#include "../src/utils/review_gate.h"
 #include "../src/utils/store_license.h"
 
 static int test_count = 0;
@@ -1208,6 +1209,30 @@ int main(void)
         }
     }
     debounce_reset_statistics(&manager);
+
+    /* A failed TaskDialog must not count as "already asked"; one attempt per
+       run, then next launch may retry. */
+    TEST("Review gate: one attempt per run");
+    {
+        ReviewDecisionInput in = {0};
+        in.cumulative_blocks = REVIEW_BLOCK_THRESHOLD;
+        in.now_unix_seconds = 2000000000ULL;
+        CHECK(review_gate_should_attempt(false, false, &in),
+              "attempt when not prompted and not attempted");
+        CHECK(!review_gate_should_attempt(false, true, &in),
+              "no second attempt in the same run");
+        CHECK(!review_gate_should_attempt(true, false, &in),
+              "no attempt after a successful prompt");
+    }
+
+    TEST("Review trigger: clock rollback does not fire");
+    {
+        ReviewDecisionInput in = {0};
+        in.cumulative_blocks = 0;
+        in.first_run_unix_seconds = 2000000000ULL;
+        in.now_unix_seconds = 1900000000ULL; /* clock moved backwards */
+        CHECK(!review_should_prompt(&in), "no prompt on a backwards clock");
+    }
 
     /* Summary */
     printf("\n================================================\n");

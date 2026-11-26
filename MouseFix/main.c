@@ -29,6 +29,7 @@
 #include "src/utils/localization.h"
 #include "src/utils/store_license.h"
 #include "src/utils/review_prompt.h"
+#include "src/utils/review_gate.h"
 
 // Global application state
 typedef struct
@@ -1074,18 +1075,18 @@ static bool ShowReviewPrompt(void)
 	cfg.nDefaultButton = 1;
 
 	int result = 0;
-	if (SUCCEEDED(TaskDialogIndirect(&cfg, &result, NULL, NULL)) && result == 1)
+	HRESULT hr = TaskDialogIndirect(&cfg, &result, NULL, NULL);
+	if (SUCCEEDED(hr) && result == 1)
 		OpenReviewPage();
 
-	return true;
+	/* A dialog that could not be shown must not burn the prompt. */
+	return SUCCEEDED(hr);
 }
 
 // Show the review prompt once the trigger holds, and remember that it was
 // shown. Never collides with the trial-ended prompt (that one wins).
 static void MaybeShowReviewPrompt(void)
 {
-	if (g_app.review_prompted || g_app.review_shown_this_run)
-		return;
 	if (g_app.license_pending)
 		return;
 	if (g_app.license.state == STORE_LICENSE_EXPIRED)
@@ -1097,14 +1098,16 @@ static void MaybeShowReviewPrompt(void)
 	in.already_prompted = g_app.review_prompted;
 	in.now_unix_seconds = (uint64_t)time(NULL);
 
-	if (!review_should_prompt(&in))
+	if (!review_gate_should_attempt(g_app.review_prompted,
+									g_app.review_shown_this_run, &in))
 		return;
 
-	g_app.review_shown_this_run = true;
-	g_app.review_prompted = true;
-
+	g_app.review_shown_this_run = true; /* one attempt per run */
 	if (ShowReviewPrompt())
+	{
+		g_app.review_prompted = true;
 		SaveSettings();
+	}
 }
 
 // Fold each newly blocked event into the persisted cumulative count. A "Reset
@@ -1117,7 +1120,8 @@ static void AccumulateCumulativeBlocks(void)
 		g_app.cumulative_blocks += (uint64_t)(total - g_app.last_seen_blocks);
 	g_app.last_seen_blocks = total;
 
-	if (!g_app.review_prompted && !g_app.license_pending &&
+	if (!g_app.review_prompted && !g_app.review_shown_this_run &&
+		!g_app.license_pending &&
 		g_app.license.state != STORE_LICENSE_EXPIRED &&
 		g_app.cumulative_blocks >= REVIEW_BLOCK_THRESHOLD)
 	{
