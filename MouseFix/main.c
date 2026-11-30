@@ -11,7 +11,6 @@
 #include <stdint.h>
 #include <wchar.h>
 #include <stdlib.h>
-#include <time.h>
 #include <Strsafe.h>
 #include <stdio.h>
 #include "resource.h"
@@ -29,6 +28,7 @@
 #include "src/utils/logger.h"
 #include "src/utils/localization.h"
 #include "src/utils/store_license.h"
+#include "src/utils/settings_store.h"
 #include "src/utils/review_prompt.h"
 #include "src/utils/review_gate.h"
 
@@ -65,21 +65,27 @@ typedef struct
 	// Store license and review state, filled in asynchronously at startup.
 	StoreLicenseInfo license;
 	bool license_pending;
+	HANDLE license_thread;
 	uint64_t cumulative_blocks;    // filtered clicks, survives "Reset Statistics"
 	uint64_t last_seen_blocks;     // debouncer total at the last sample
-	uint64_t first_run_unix_seconds; // 0 when never recorded
 	bool review_prompted;          // persisted, shown once ever
 	bool review_shown_this_run;    // guard against a double prompt in one run
 	bool trial_expired_notified;   // persisted, one balloon only
+	bool settings_read_failed;     // warn once the tray is available
 } AppState;
+
+typedef enum
+{
+	SETTINGS_LOAD_OK,
+	SETTINGS_LOAD_FIRST_RUN,
+	SETTINGS_LOAD_ERROR
+} SettingsLoadStatus;
 
 static AppState g_app = {0};
 
 // Constants
 #define MUTEX_GUID L"{05B95384-625D-491A-A326-94758957C021}"
 #define INPUT_BOX_CLASS_NAME L"InputBoxClass"
-#define INPUT_BOX_WIDTH 320
-#define INPUT_BOX_HEIGHT 160
 #define INPUT_BOX_PROMPT_BUFFER_SIZE 128
 #define INPUT_BOX_INPUT_BUFFER_SIZE 32
 #define INPUT_BOX_ERROR_BUFFER_SIZE 1024
@@ -90,7 +96,8 @@ static AppState g_app = {0};
 #define STORE_PAGE_URL L"https://apps.microsoft.com/detail/9PD5WFXK17TT"
 #define TRIAL_PURCHASE_URL L"ms-windows-store://pdp/?ProductId=9PD5WFXK17TT"
 #define REVIEW_URL L"ms-windows-store://review/?ProductId=9PD5WFXK17TT"
-#define REVIEW_RECHECK_INTERVAL_MS 21600000 /* 6 hours */
+#define SUPPORT_ISSUES_URL L"https://github.com/matreshka15/MouseFix/issues"
+#define SUPPORT_EMAIL_URL L"mailto:matreshka999@icloud.com?subject=MouseFix%20support"
 
 // Function declarations
 static LRESULT CALLBACK WindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -100,6 +107,7 @@ static bool InitializeApp(void);
 static void ShutdownApp(void);
 static void ShowContextMenu(const HWND hWnd, const int x, const int y);
 static void OpenStorePage(void);
+static void OpenExternalUrl(LPCWSTR url);
 static void CDECL ShowErrorMessageBox(LPCWSTR message, ...);
 static void ToggleEnableAll(void);
 static void ToggleButton(MouseButton button);
@@ -109,9 +117,13 @@ static void ApplyPreset(const DebouncePreset *preset);
 static void SetButtonThreshold(MouseButton button, int threshold_ms);
 static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial_value, int min_value, int max_value);
 static void MaybeShowFirstRunHint(void);
-static void SaveSettings(void);
-static bool LoadSettings(void);
+static void MaybeShowSettingsReadError(void);
+static void EnsureTrayIcon(bool restore);
+static bool SaveSettings(void);
+static void SaveSettingsFromUi(void);
+static SettingsLoadStatus LoadSettingsStatus(void);
 static DWORD WINAPI LicenseQueryThread(LPVOID param);
+static void RequestLicenseQuery(void);
 static void MaybeShowReviewPrompt(void);
 static bool ShowReviewPrompt(void);
 static void OpenReviewPage(void);
@@ -185,11 +197,9 @@ static bool InitializeApp(void)
 	}
 
 	// Load saved settings; debounce_init filled in the defaults for any missing value.
-	bool first_run = !LoadSettings();
-
-	// Record the first run so the review prompt's 7-day trigger has a date.
-	if (g_app.first_run_unix_seconds == 0)
-		g_app.first_run_unix_seconds = (uint64_t)time(NULL);
+	SettingsLoadStatus settings_status = LoadSettingsStatus();
+	bool first_run = settings_status == SETTINGS_LOAD_FIRST_RUN;
+	g_app.settings_read_failed = settings_status == SETTINGS_LOAD_ERROR;
 
 	// Initialize mouse hook
 	if (!mouse_hook_init(&g_app.mouse_hook, OnMouseHookCallback, &g_app))
@@ -233,39 +243,11 @@ static bool InitializeApp(void)
 
 	// Add tray icon. The notification area may still be starting when this
 	// app launches at login, so keep retrying instead of exiting.
-	if (tray_icon_add(&g_app.tray_icon))
-	{
-		tray_icon_set_tooltip(&g_app.tray_icon, loc_str(LOC_TOOLTIP));
-	}
-	else
-	{
-#ifndef NDEBUG
-		LOG_ERROR(&g_app.logger, "Failed to add tray icon, will retry");
-#endif
-		g_app.tray_retry_pending = true;
-		SetTimer(g_app.hWnd, 2, 2000, NULL);
-	}
-
 	g_app.first_run_hint_pending = first_run;
-	MaybeShowFirstRunHint();
+	EnsureTrayIcon(false);
 
 	// Query the Store license on a worker thread; it posts back when done.
-	// Re-check the review trigger periodically so a 7-day session still fires.
-	g_app.license_pending = true;
-	HANDLE lic = CreateThread(NULL, 0, LicenseQueryThread, NULL, 0, NULL);
-	if (!lic)
-	{
-		// Thread failed: run as full version and still do the review check.
-		g_app.license_pending = false;
-		g_app.license.state = STORE_LICENSE_UNKNOWN;
-		g_app.license.days_remaining = 0;
-		PostMessage(g_app.hWnd, WM_MOUSEFIX_LICENSE, (WPARAM)g_app.license.state, (LPARAM)g_app.license.days_remaining);
-	}
-	else
-	{
-		CloseHandle(lic);
-	}
-	SetTimer(g_app.hWnd, 3, REVIEW_RECHECK_INTERVAL_MS, NULL);
+	RequestLicenseQuery();
 
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "Application initialized successfully");
@@ -291,6 +273,44 @@ static void MaybeShowFirstRunHint(void)
 	g_app.first_run_hint_pending = false;
 }
 
+static void MaybeShowSettingsReadError(void)
+{
+	if (!g_app.settings_read_failed || !g_app.tray_icon.added)
+		return;
+
+	tray_icon_show_balloon(&g_app.tray_icon,
+						   loc_str(LOC_SETTINGS_READ_FAILED_TITLE),
+						   loc_str(LOC_SETTINGS_READ_FAILED_TEXT),
+						   NIIF_WARNING, 8000);
+	g_app.settings_read_failed = false;
+}
+
+// The tray can be unavailable during logon and after Explorer restarts. One
+// path owns the success state, tooltip and retry timer so a failed restore
+// cannot look successful.
+static void EnsureTrayIcon(bool restore)
+{
+	bool added = restore ? tray_icon_restore(&g_app.tray_icon)
+						 : tray_icon_add(&g_app.tray_icon);
+	if (added)
+	{
+		g_app.tray_retry_pending = false;
+		KillTimer(g_app.hWnd, 2);
+		tray_icon_set_tooltip(&g_app.tray_icon, loc_str(LOC_TOOLTIP));
+		if (g_app.settings_read_failed)
+			MaybeShowSettingsReadError();
+		else
+			MaybeShowFirstRunHint();
+		return;
+	}
+
+#ifndef NDEBUG
+	LOG_ERROR(&g_app.logger, "Failed to add tray icon, will retry");
+#endif
+	g_app.tray_retry_pending = true;
+	SetTimer(g_app.hWnd, 2, 2000, NULL);
+}
+
 // Shutdown application
 static void ShutdownApp(void)
 {
@@ -298,11 +318,22 @@ static void ShutdownApp(void)
 	LOG_INFO(&g_app.logger, "Shutting down application...");
 #endif
 
+	// A Store query can still be inside WinRT after the window is gone. Let it
+	// finish before tearing down the process.
+	if (g_app.license_thread)
+	{
+		DWORD wait = WaitForSingleObject(g_app.license_thread, 5000);
+		if (wait == WAIT_OBJECT_0)
+		{
+			CloseHandle(g_app.license_thread);
+			g_app.license_thread = NULL;
+		}
+	}
+
 	// Stop the deferred-release timer, the tray retry timer and the review re-check
 	KillTimer(g_app.hWnd, 1);
 	g_app.release_timer_active = false;
 	KillTimer(g_app.hWnd, 2);
-	KillTimer(g_app.hWnd, 3);
 
 	// Persist the cumulative block count and any review/trial flags. Only on a
 	// fully-initialized run: a failed setup must not clobber saved settings.
@@ -346,7 +377,7 @@ static void ToggleSmartDrag(MouseButton button)
 
 	DebounceButtonConfig config = debounce_get_button_config(&g_app.debounce, button);
 	debounce_set_smart_drag(&g_app.debounce, button, !config.smart_drag_enabled);
-	SaveSettings();
+	SaveSettingsFromUi();
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "%s Smart Drag %s", debounce_get_button_name(button),
 			 !config.smart_drag_enabled ? "enabled" : "disabled");
@@ -363,7 +394,7 @@ static void ToggleEnableAll(void)
 		debounce_set_monitored(&g_app.debounce, i, !is_enabled);
 	}
 
-	SaveSettings();
+	SaveSettingsFromUi();
 
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "All buttons %s", !is_enabled ? "enabled" : "disabled");
@@ -379,7 +410,7 @@ static void ToggleButton(MouseButton button)
 	bool current_state = debounce_get_button_config(&g_app.debounce, button).monitored;
 	debounce_set_monitored(&g_app.debounce, button, !current_state);
 
-	SaveSettings();
+	SaveSettingsFromUi();
 
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "%s button %s",
@@ -394,7 +425,7 @@ static void ToggleWheel(void)
 	bool current_state = debounce_get_button_config(&g_app.debounce, MOUSE_BUTTON_WHEEL).monitored;
 	debounce_set_monitored(&g_app.debounce, MOUSE_BUTTON_WHEEL, !current_state);
 
-	SaveSettings();
+	SaveSettingsFromUi();
 
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "Wheel scrolling %s", !current_state ? "enabled" : "disabled");
@@ -408,7 +439,7 @@ static void ApplyPreset(const DebouncePreset *preset)
 		return;
 
 	debounce_apply_preset(&g_app.debounce, preset);
-	SaveSettings();
+	SaveSettingsFromUi();
 
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "Applied preset: L=%ums, R=%ums, M=%ums, X1=%ums, X2=%ums, W=%ums",
@@ -424,11 +455,63 @@ typedef struct
 	int min_value;
 	int max_value;
 	bool ok_pressed;
+	UINT dpi;
+	HWND hLabel;
+	HWND hEdit;
+	HWND hOK;
+	HWND hCancel;
+	HFONT hFont;
+	bool font_owned;
 } InputBoxState;
 
-static int scale_for_dpi(int value, UINT dpi)
+static HFONT create_input_font(UINT dpi, bool *owned)
 {
-	return MulDiv(value, (int)dpi, 96);
+	NONCLIENTMETRICSW metrics;
+	ZeroMemory(&metrics, sizeof(metrics));
+	metrics.cbSize = sizeof(metrics);
+	if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics),
+								   &metrics, 0, dpi))
+	{
+		HFONT font = CreateFontIndirectW(&metrics.lfMessageFont);
+		if (font)
+		{
+			*owned = true;
+			return font;
+		}
+	}
+
+	*owned = false;
+	return (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+}
+
+static void apply_input_font(InputBoxState *state)
+{
+	if (!state || !state->hFont)
+		return;
+	SendMessage(state->hLabel, WM_SETFONT, (WPARAM)state->hFont, TRUE);
+	SendMessage(state->hEdit, WM_SETFONT, (WPARAM)state->hFont, TRUE);
+	SendMessage(state->hOK, WM_SETFONT, (WPARAM)state->hFont, TRUE);
+	SendMessage(state->hCancel, WM_SETFONT, (WPARAM)state->hFont, TRUE);
+}
+
+static void layout_input_controls(InputBoxState *state)
+{
+	if (!state)
+		return;
+
+	InputBoxLayout layout = ui_make_input_box_layout(state->dpi);
+	SetWindowPos(state->hLabel, NULL, layout.label.left, layout.label.top,
+				 layout.label.right - layout.label.left, layout.label.bottom - layout.label.top,
+				 SWP_NOZORDER | SWP_NOACTIVATE);
+	SetWindowPos(state->hEdit, NULL, layout.edit.left, layout.edit.top,
+				 layout.edit.right - layout.edit.left, layout.edit.bottom - layout.edit.top,
+				 SWP_NOZORDER | SWP_NOACTIVATE);
+	SetWindowPos(state->hOK, NULL, layout.ok.left, layout.ok.top,
+				 layout.ok.right - layout.ok.left, layout.ok.bottom - layout.ok.top,
+				 SWP_NOZORDER | SWP_NOACTIVATE);
+	SetWindowPos(state->hCancel, NULL, layout.cancel.left, layout.cancel.top,
+				 layout.cancel.right - layout.cancel.left, layout.cancel.bottom - layout.cancel.top,
+				 SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 // Enter and Esc in a plain child edit do not reach the parent by themselves.
@@ -493,6 +576,31 @@ static LRESULT CALLBACK InputBoxProc(HWND hWnd, UINT message, WPARAM wParam, LPA
 			return 0;
 		}
 		break;
+	case WM_DPICHANGED:
+		if (state)
+		{
+			RECT suggested = *(RECT *)lParam;
+			state->dpi = HIWORD(wParam);
+			SetWindowPos(hWnd, NULL, suggested.left, suggested.top,
+						 suggested.right - suggested.left,
+						 suggested.bottom - suggested.top,
+						 SWP_NOZORDER | SWP_NOACTIVATE);
+
+			bool new_font_owned = false;
+			HFONT new_font = create_input_font(state->dpi, &new_font_owned);
+			if (new_font)
+			{
+				HFONT old_font = state->hFont;
+				bool old_font_owned = state->font_owned;
+				state->hFont = new_font;
+				state->font_owned = new_font_owned;
+				apply_input_font(state);
+				if (old_font_owned && old_font)
+					DeleteObject(old_font);
+			}
+			layout_input_controls(state);
+		}
+		return 0;
 	case WM_CLOSE:
 		DestroyWindow(hWnd);
 		return 0;
@@ -504,8 +612,12 @@ static LRESULT CALLBACK InputBoxProc(HWND hWnd, UINT message, WPARAM wParam, LPA
 static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial_value, int min_value, int max_value)
 {
 	HINSTANCE hInstance = GetModuleHandle(NULL);
-	InputBoxState state = {buffer, buffer_size, min_value, max_value, false};
-	UINT dpi = GetDpiForSystem();
+	InputBoxState state = {0};
+	state.buffer = buffer;
+	state.buffer_size = buffer_size;
+	state.min_value = min_value;
+	state.max_value = max_value;
+	state.dpi = 96;
 
 	// Register a simple window class if not already registered
 	WNDCLASSW wc = {0};
@@ -516,95 +628,83 @@ static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial
 	wc.lpszClassName = INPUT_BOX_CLASS_NAME;
 	RegisterClassW(&wc);
 
-	// Create dialog window
-	HWND hWnd = CreateWindowExW(
-		WS_EX_TOPMOST | WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW,
-		INPUT_BOX_CLASS_NAME, loc_str(LOC_SET_THRESHOLD),
-		WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-		CW_USEDEFAULT, CW_USEDEFAULT,
-		scale_for_dpi(INPUT_BOX_WIDTH, dpi), scale_for_dpi(INPUT_BOX_HEIGHT, dpi),
-		NULL, NULL, hInstance, NULL);
-
-	if (!hWnd)
-	{
-		return false;
-	}
-
-	SetWindowLongPtr(hWnd, GWLP_USERDATA, (LONG_PTR)&state);
-
-	// Center the window on the monitor under the cursor, not always the primary
-	RECT rc;
-	GetWindowRect(hWnd, &rc);
+	// Put the first frame on the monitor under the cursor so GetDpiForWindow
+	// reports that monitor's scale.
 	POINT cursor;
 	GetCursorPos(&cursor);
 	HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
 	MONITORINFO mi;
 	mi.cbSize = sizeof(mi);
+	RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
 	if (GetMonitorInfoW(mon, &mi))
+		work = mi.rcWork;
+
+	InputBoxLayout layout = ui_make_input_box_layout(state.dpi);
+	POINT target = ui_center_in_workarea(&work,
+										 layout.window.right, layout.window.bottom);
+	HWND hWnd = CreateWindowExW(
+		WS_EX_TOPMOST | WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW,
+		INPUT_BOX_CLASS_NAME, loc_str(LOC_SET_THRESHOLD),
+		WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+		target.x, target.y,
+		layout.window.right, layout.window.bottom,
+		NULL, NULL, hInstance, NULL);
+	if (!hWnd)
+		return false;
+
+	SetWindowLongPtr(hWnd, GWLP_USERDATA, (LONG_PTR)&state);
+
+	UINT dpi = GetDpiForWindow(hWnd);
+	if (dpi == 0)
+		dpi = GetDpiForSystem();
+	state.dpi = dpi;
+	layout = ui_make_input_box_layout(dpi);
+	target = ui_center_in_workarea(&work,
+								   layout.window.right, layout.window.bottom);
+	SetWindowPos(hWnd, NULL, target.x, target.y,
+				 layout.window.right, layout.window.bottom,
+				 SWP_NOZORDER | SWP_NOACTIVATE);
+
+	if (!state.hFont)
+		state.hFont = create_input_font(dpi, &state.font_owned);
+	state.hLabel = CreateWindowExW(0, L"STATIC", prompt,
+								   WS_CHILD | WS_VISIBLE | SS_LEFT,
+								   0, 0, 0, 0,
+								   hWnd, (HMENU)1000, hInstance, NULL);
+	state.hEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+								  WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL,
+								  0, 0, 0, 0,
+								  hWnd, (HMENU)1001, hInstance, NULL);
+	state.hOK = CreateWindowExW(0, L"BUTTON", loc_str(LOC_OK),
+								WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+								0, 0, 0, 0,
+								hWnd, (HMENU)IDOK, hInstance, NULL);
+	state.hCancel = CreateWindowExW(0, L"BUTTON", loc_str(LOC_CANCEL),
+									WS_CHILD | WS_VISIBLE,
+									0, 0, 0, 0,
+									hWnd, (HMENU)IDCANCEL, hInstance, NULL);
+
+	if (!state.hLabel || !state.hEdit || !state.hOK || !state.hCancel)
 	{
-		POINT target = ui_center_in_workarea(&mi.rcWork,
-											 rc.right - rc.left,
-											 rc.bottom - rc.top);
-		SetWindowPos(hWnd, NULL, target.x, target.y, 0, 0,
-					 SWP_NOSIZE | SWP_NOZORDER);
+		if (state.font_owned && state.hFont)
+			DeleteObject(state.hFont);
+		DestroyWindow(hWnd);
+		return false;
 	}
 
-	// Create label
-	HWND hLabel = CreateWindowExW(0, L"STATIC", prompt,
-								  WS_CHILD | WS_VISIBLE | SS_LEFT,
-								  scale_for_dpi(20, dpi), scale_for_dpi(20, dpi),
-								  scale_for_dpi(280, dpi), scale_for_dpi(20, dpi),
-								  hWnd, NULL, hInstance, NULL);
-
-	// Create edit box
-	HWND hEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-								 WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL,
-								 scale_for_dpi(20, dpi), scale_for_dpi(50, dpi),
-								 scale_for_dpi(280, dpi), scale_for_dpi(25, dpi),
-								 hWnd, (HMENU)1001, hInstance, NULL);
-
-	// Create OK button
-	HWND hOK = CreateWindowExW(0, L"BUTTON", loc_str(LOC_OK),
-							   WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-							   scale_for_dpi(80, dpi), scale_for_dpi(90, dpi),
-							   scale_for_dpi(70, dpi), scale_for_dpi(30, dpi),
-							   hWnd, (HMENU)IDOK, hInstance, NULL);
-
-	// Create Cancel button
-	HWND hCancel = CreateWindowExW(0, L"BUTTON", loc_str(LOC_CANCEL),
-								   WS_CHILD | WS_VISIBLE,
-								   scale_for_dpi(160, dpi), scale_for_dpi(90, dpi),
-								   scale_for_dpi(70, dpi), scale_for_dpi(30, dpi),
-								   hWnd, (HMENU)IDCANCEL, hInstance, NULL);
-
-	// Use the system message font so the dialog scales with DPI and locale.
-	HFONT hFont = NULL;
-	bool own_font = false;
-	NONCLIENTMETRICSW metrics;
-	ZeroMemory(&metrics, sizeof(metrics));
-	metrics.cbSize = sizeof(metrics);
-	if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0))
-		hFont = CreateFontIndirectW(&metrics.lfMessageFont);
-	if (hFont)
-		own_font = true;
-	else
-		hFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-
-	SendMessage(hLabel, WM_SETFONT, (WPARAM)hFont, TRUE);
-	SendMessage(hEdit, WM_SETFONT, (WPARAM)hFont, TRUE);
-	SendMessage(hOK, WM_SETFONT, (WPARAM)hFont, TRUE);
-	SendMessage(hCancel, WM_SETFONT, (WPARAM)hFont, TRUE);
+	layout_input_controls(&state);
+	apply_input_font(&state);
 
 	// Start from the current threshold, all selected so typing replaces it.
 	wchar_t initial[16];
 	StringCchPrintfW(initial, ARRAYSIZE(initial), L"%d", initial_value);
-	SetWindowTextW(hEdit, initial);
-	SendMessage(hEdit, EM_SETLIMITTEXT, buffer_size - 1, 0);
-	SendMessage(hEdit, EM_SETSEL, 0, -1);
-	SetWindowSubclass(hEdit, InputEditProc, 1, 0);
+	SetWindowTextW(state.hEdit, initial);
+	SendMessage(state.hEdit, EM_SETLIMITTEXT, buffer_size - 1, 0);
+	SendMessage(state.hEdit, EM_SETSEL, 0, -1);
+	SetWindowSubclass(state.hEdit, InputEditProc, 1, 0);
 	ShowWindow(hWnd, SW_SHOW);
 	SetForegroundWindow(hWnd);
-	SetFocus(hEdit);
+	SetFocus(state.hEdit);
 
 	// Message loop
 	MSG msg;
@@ -629,127 +729,94 @@ static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial
 		}
 	}
 
-	if (own_font)
-		DeleteObject(hFont);
+	if (state.font_owned && state.hFont)
+		DeleteObject(state.hFont);
 
 	return state.ok_pressed;
 }
 
-static void SaveSettings(void)
+static void CaptureSettings(SettingsData *data)
+{
+	ZeroMemory(data, sizeof(*data));
+	for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+		data->buttons[i] = debounce_get_button_config(&g_app.debounce, (MouseButton)i);
+	data->cumulative_blocks = g_app.cumulative_blocks;
+	data->review_prompted = g_app.review_prompted;
+	data->trial_expired_notified = g_app.trial_expired_notified;
+}
+
+static void ApplySettings(const SettingsData *data)
+{
+	for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+	{
+		debounce_set_threshold(&g_app.debounce, (MouseButton)i,
+							   data->buttons[i].threshold_ms,
+							   THRESHOLD_MIN_VALUE, THRESHOLD_MAX_VALUE);
+		debounce_set_monitored(&g_app.debounce, (MouseButton)i, data->buttons[i].monitored);
+		debounce_set_smart_drag(&g_app.debounce, (MouseButton)i,
+								data->buttons[i].smart_drag_enabled);
+	}
+	g_app.cumulative_blocks = data->cumulative_blocks;
+	g_app.review_prompted = data->review_prompted;
+	g_app.trial_expired_notified = data->trial_expired_notified;
+}
+
+static bool SaveSettings(void)
 {
 	HKEY hKey;
-	if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_SETTINGS_KEY, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, NULL) == ERROR_SUCCESS)
+	LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, REG_SETTINGS_KEY, 0, NULL,
+								  REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, NULL);
+	if (opened != ERROR_SUCCESS)
 	{
-		for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
-		{
-			DebounceButtonConfig config = debounce_get_button_config(&g_app.debounce, (MouseButton)i);
-			wchar_t valName[64];
-			// Save threshold
-			StringCchPrintfW(valName, 64, L"Btn%d_Threshold", i);
-			DWORD threshold = (DWORD)config.threshold_ms;
-			RegSetValueExW(hKey, valName, 0, REG_DWORD, (BYTE *)&threshold, sizeof(DWORD));
+		SetLastError((DWORD)opened);
+		return false;
+	}
 
-			// Save enabled state
-			StringCchPrintfW(valName, 64, L"Btn%d_Enabled", i);
-			DWORD enabled = config.monitored ? 1 : 0;
-			RegSetValueExW(hKey, valName, 0, REG_DWORD, (BYTE *)&enabled, sizeof(DWORD));
+	SettingsData data;
+	CaptureSettings(&data);
+	bool saved = settings_save(hKey, &data);
+	DWORD error = GetLastError();
+	RegCloseKey(hKey);
+	if (!saved)
+		SetLastError(error);
+	return saved;
+}
 
-			// Save per-button Smart Drag
-			StringCchPrintfW(valName, 64, L"Btn%d_SmartDrag", i);
-			DWORD smart_drag = config.smart_drag_enabled ? 1 : 0;
-			RegSetValueExW(hKey, valName, 0, REG_DWORD, (BYTE *)&smart_drag, sizeof(DWORD));
-		}
-
-		// The old global switch has been replaced by the per-button values.
-		RegDeleteValueW(hKey, L"HybridHeuristic");
-
-		// Review / trial bookkeeping.
-		RegSetValueExW(hKey, L"CumulativeBlocks", 0, REG_QWORD, (BYTE *)&g_app.cumulative_blocks, sizeof(uint64_t));
-		RegSetValueExW(hKey, L"InstallTime", 0, REG_QWORD, (BYTE *)&g_app.first_run_unix_seconds, sizeof(uint64_t));
-		DWORD review = g_app.review_prompted ? 1 : 0;
-		RegSetValueExW(hKey, L"ReviewPrompted", 0, REG_DWORD, (BYTE *)&review, sizeof(DWORD));
-		DWORD trial_notified = g_app.trial_expired_notified ? 1 : 0;
-		RegSetValueExW(hKey, L"TrialExpiredNotified", 0, REG_DWORD, (BYTE *)&trial_notified, sizeof(DWORD));
-
-		RegCloseKey(hKey);
+/* A menu change that only appears to be saved is worse than a clear error.
+   Background bookkeeping saves stay quiet and are retried on the next run. */
+static void SaveSettingsFromUi(void)
+{
+	if (!SaveSettings())
+	{
+		DWORD error = GetLastError();
+		ShowErrorMessageBox(loc_str(LOC_SETTINGS_SAVE_FAILED), error);
 	}
 }
 
-static bool LoadSettings(void)
+static SettingsLoadStatus LoadSettingsStatus(void)
 {
 	HKEY hKey;
-	if (RegOpenKeyExW(HKEY_CURRENT_USER, REG_SETTINGS_KEY, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
-		return false;
-
-	DWORD value;
-	DWORD size = sizeof(DWORD);
-
-	// Builds before 1.0.9 had one global Smart Drag switch. Read it once so
-	// existing installs keep their behavior, then replace it with per-button
-	// values below and delete the old value.
-	bool legacy_hybrid_present = false;
-	bool legacy_hybrid_enabled = false;
-	if (RegQueryValueExW(hKey, L"HybridHeuristic", NULL, NULL, (BYTE *)&value, &size) == ERROR_SUCCESS)
+	LONG opened = RegOpenKeyExW(HKEY_CURRENT_USER, REG_SETTINGS_KEY, 0, KEY_READ, &hKey);
+	if (opened == ERROR_FILE_NOT_FOUND)
+		return SETTINGS_LOAD_FIRST_RUN;
+	if (opened != ERROR_SUCCESS)
 	{
-		legacy_hybrid_present = true;
-		legacy_hybrid_enabled = (value != 0);
+		SetLastError((DWORD)opened);
+		return SETTINGS_LOAD_ERROR;
 	}
 
-	// Load review / trial bookkeeping (missing values keep their zero default).
-	uint64_t qvalue;
-	DWORD qsize = sizeof(uint64_t);
-	if (RegQueryValueExW(hKey, L"CumulativeBlocks", NULL, NULL, (BYTE *)&qvalue, &qsize) == ERROR_SUCCESS)
-		g_app.cumulative_blocks = qvalue;
-
-	qsize = sizeof(uint64_t);
-	if (RegQueryValueExW(hKey, L"InstallTime", NULL, NULL, (BYTE *)&qvalue, &qsize) == ERROR_SUCCESS)
-		g_app.first_run_unix_seconds = qvalue;
-
-	size = sizeof(DWORD);
-	if (RegQueryValueExW(hKey, L"ReviewPrompted", NULL, NULL, (BYTE *)&value, &size) == ERROR_SUCCESS)
-		g_app.review_prompted = (value != 0);
-
-	size = sizeof(DWORD);
-	if (RegQueryValueExW(hKey, L"TrialExpiredNotified", NULL, NULL, (BYTE *)&value, &size) == ERROR_SUCCESS)
-		g_app.trial_expired_notified = (value != 0);
-
+	SettingsData data;
+	ZeroMemory(&data, sizeof(data));
 	for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
-	{
-		wchar_t valName[64];
+		data.buttons[i] = debounce_get_button_config(&g_app.debounce, (MouseButton)i);
+	data.cumulative_blocks = g_app.cumulative_blocks;
+	data.review_prompted = g_app.review_prompted;
+	data.trial_expired_notified = g_app.trial_expired_notified;
 
-		// Load threshold
-		size = sizeof(DWORD);
-		StringCchPrintfW(valName, 64, L"Btn%d_Threshold", i);
-		if (RegQueryValueExW(hKey, valName, NULL, NULL, (BYTE *)&value, &size) == ERROR_SUCCESS)
-		{
-			debounce_set_threshold(&g_app.debounce, i, (int)value, THRESHOLD_MIN_VALUE, THRESHOLD_MAX_VALUE);
-		}
-
-		// Load enabled state
-		size = sizeof(DWORD);
-		StringCchPrintfW(valName, 64, L"Btn%d_Enabled", i);
-		if (RegQueryValueExW(hKey, valName, NULL, NULL, (BYTE *)&value, &size) == ERROR_SUCCESS)
-		{
-			debounce_set_monitored(&g_app.debounce, i, value != 0);
-		}
-
-		// Load per-button Smart Drag, or migrate the old global switch.
-		// The old build only ever enabled Smart Drag for the left button.
-		size = sizeof(DWORD);
-		StringCchPrintfW(valName, 64, L"Btn%d_SmartDrag", i);
-		bool has_per_button = RegQueryValueExW(hKey, valName, NULL, NULL, (BYTE *)&value, &size) == ERROR_SUCCESS;
-		debounce_set_smart_drag(&g_app.debounce, i,
-			settings_resolve_smart_drag(has_per_button, has_per_button && value != 0,
-										legacy_hybrid_present, legacy_hybrid_enabled,
-										i == MOUSE_BUTTON_LEFT));
-	}
-
-	// The legacy value stays until SaveSettings has written the per-button
-	// values and deleted it. If the process dies before that, the next start
-	// still finds the old value and migrates again instead of silently
-	// falling back to the fresh-install defaults.
+	bool loaded = settings_load(hKey, &data);
+	ApplySettings(&data);
 	RegCloseKey(hKey);
-	return true;
+	return loaded ? SETTINGS_LOAD_OK : SETTINGS_LOAD_ERROR;
 }
 
 // Set threshold for a specific button
@@ -760,7 +827,7 @@ static void SetButtonThreshold(MouseButton button, int threshold_ms)
 
 	debounce_set_threshold(&g_app.debounce, button, threshold_ms, THRESHOLD_MIN_VALUE, THRESHOLD_MAX_VALUE);
 
-	SaveSettings();
+	SaveSettingsFromUi();
 
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "%s threshold set to %dms",
@@ -807,18 +874,7 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		}
 		else if (wParam == 2 && g_app.tray_retry_pending)
 		{
-			if (tray_icon_add(&g_app.tray_icon))
-			{
-				g_app.tray_retry_pending = false;
-				KillTimer(hWnd, 2);
-				tray_icon_set_tooltip(&g_app.tray_icon, loc_str(LOC_TOOLTIP));
-				MaybeShowFirstRunHint();
-			}
-		}
-		else if (wParam == 3)
-		{
-			// Periodic review re-check so a 7-day session still fires.
-			MaybeShowReviewPrompt();
+			EnsureTrayIcon(false);
 		}
 		return 0;
 
@@ -846,6 +902,7 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 
 	case WM_MOUSEFIX_LICENSE:
 		{
+			StoreLicenseState previous = g_app.license.state;
 			g_app.license.state = (StoreLicenseState)wParam;
 			g_app.license.days_remaining = (int)lParam;
 			g_app.license_pending = false;
@@ -866,6 +923,13 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			{
 				if (g_app.license.state == STORE_LICENSE_UNKNOWN)
 					OutputDebugStringW(L"MouseFix: Store license unavailable, running as full version.\n");
+				if (store_license_purchase_completed(previous, g_app.license.state))
+				{
+					tray_icon_show_balloon(&g_app.tray_icon,
+										   loc_str(LOC_PURCHASE_CONFIRMED_TITLE),
+										   loc_str(LOC_PURCHASE_CONFIRMED_TEXT),
+										   NIIF_INFO, 8000);
+				}
 				// Full, trial, or unknown all keep filtering; check the review
 				// trigger now that the trial state is known.
 				MaybeShowReviewPrompt();
@@ -881,6 +945,16 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		if (LOWORD(wParam) == IDM_ABOUT_OPEN_STORE)
 		{
 			OpenStorePage();
+			return 0;
+		}
+		if (LOWORD(wParam) == IDM_HELP_ISSUES)
+		{
+			OpenExternalUrl(SUPPORT_ISSUES_URL);
+			return 0;
+		}
+		if (LOWORD(wParam) == IDM_HELP_EMAIL)
+		{
+			OpenExternalUrl(SUPPORT_EMAIL_URL);
 			return 0;
 		}
 		if (LOWORD(wParam) == IDM_TRIAL_BUY)
@@ -1017,8 +1091,7 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 	default:
 		if (uMsg == g_app.tray_icon.taskbar_created_msg)
 		{
-			tray_icon_restore(&g_app.tray_icon);
-			MaybeShowFirstRunHint();
+			EnsureTrayIcon(true);
 		}
 		break;
 	}
@@ -1029,31 +1102,69 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 // Show context menu
 static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 {
+	RequestLicenseQuery();
 	SetForegroundWindow(hWnd);
 	context_menu_show(&g_app.context_menu, hWnd, x, y, &g_app.debounce, &g_app.license);
 }
 
-// Open the Store listing. This is the only thing in the app that talks to
-// the outside, and it only happens when the person picks it from About.
+// Read the license outside the UI thread. Repeated menu opens while one query
+// is running do not create more threads.
+static void RequestLicenseQuery(void)
+{
+	if (g_app.license_pending)
+		return;
+
+	// Reuse the slot only after the previous worker has actually exited.
+	if (g_app.license_thread)
+	{
+		DWORD wait = WaitForSingleObject(g_app.license_thread, 0);
+		if (wait == WAIT_TIMEOUT)
+			return;
+		CloseHandle(g_app.license_thread);
+		g_app.license_thread = NULL;
+	}
+
+	g_app.license_pending = true;
+	HANDLE worker = CreateThread(NULL, 0, LicenseQueryThread, NULL, 0, NULL);
+	if (worker)
+	{
+		g_app.license_thread = worker;
+		return;
+	}
+
+	// A failed query is the existing fail-open path: keep filtering and let
+	// the next menu open try again.
+	g_app.license_pending = false;
+	g_app.license.state = STORE_LICENSE_UNKNOWN;
+	g_app.license.days_remaining = 0;
+	PostMessage(g_app.hWnd, WM_MOUSEFIX_LICENSE,
+				(WPARAM)g_app.license.state, (LPARAM)g_app.license.days_remaining);
+}
+
+// Links leave the machine only after the person chooses one.
+static void OpenExternalUrl(LPCWSTR url)
+{
+	HINSTANCE result = ShellExecuteW(g_app.hWnd, L"open", url, NULL, NULL, SW_SHOWNORMAL);
+	if ((INT_PTR)result <= 32)
+		ShowErrorMessageBox(loc_str(LOC_LINK_OPEN_FAILED));
+}
+
 static void OpenStorePage(void)
 {
-	HINSTANCE result = ShellExecuteW(g_app.hWnd, L"open", STORE_PAGE_URL, NULL, NULL, SW_SHOWNORMAL);
-	if ((INT_PTR)result <= 32)
-		ShowErrorMessageBox(loc_str(LOC_STORE_OPEN_FAILED));
+	OpenExternalUrl(STORE_PAGE_URL);
 }
 
-// Open the trial-purchase page (used when the trial has ended).
+// Open the trial-purchase page (used when the trial has ended or is running).
 static void OpenTrialPurchasePage(void)
 {
-	ShellExecuteW(g_app.hWnd, L"open", TRIAL_PURCHASE_URL, NULL, NULL, SW_SHOWNORMAL);
+	OpenExternalUrl(TRIAL_PURCHASE_URL);
 }
 
-// Open the rate-and-review surface: the native Store dialog when available,
-// the review URL otherwise.
+// Open the Store review page directly. The native review API has a known
+// access-violation path and adds nothing here.
 static void OpenReviewPage(void)
 {
-	if (!store_license_request_rate_and_review())
-		ShellExecuteW(g_app.hWnd, L"open", REVIEW_URL, NULL, NULL, SW_SHOWNORMAL);
+	OpenExternalUrl(REVIEW_URL);
 }
 
 // Worker thread: read the Store license, then hand the result back to the
@@ -1106,9 +1217,7 @@ static void MaybeShowReviewPrompt(void)
 
 	ReviewDecisionInput in;
 	in.cumulative_blocks = g_app.cumulative_blocks;
-	in.first_run_unix_seconds = g_app.first_run_unix_seconds;
 	in.already_prompted = g_app.review_prompted;
-	in.now_unix_seconds = (uint64_t)time(NULL);
 
 	if (!review_gate_should_attempt(g_app.review_prompted,
 									g_app.review_shown_this_run, &in))
