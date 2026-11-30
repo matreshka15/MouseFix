@@ -188,7 +188,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup>
     <Link>
-      <AdditionalDependencies>WindowsApp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>WindowsApp.lib;Advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Platform)'=='Win32'">
@@ -204,6 +204,7 @@
   <ItemGroup>
     <ClCompile Include="main.c" />
     <ClCompile Include="src\core\debouncer.c" />
+    <ClCompile Include="src\core\input_target.c" />
     <ClCompile Include="src\core\mouse_hook.c" />
     <ClCompile Include="src\core\time_manager.c" />
     <ClCompile Include="src\ui\context_menu.c" />
@@ -222,6 +223,7 @@
     <ClInclude Include="resource.h" />
     <ClInclude Include="src\core\debouncer.h" />
     <ClInclude Include="src\core\mouse_hook.h" />
+    <ClInclude Include="src\core\input_target.h" />
     <ClInclude Include="src\core\settings_migration.h" />
     <ClInclude Include="src\core\time_manager.h" />
     <ClInclude Include="src\ui\context_menu.h" />

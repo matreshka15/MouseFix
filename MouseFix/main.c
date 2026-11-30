@@ -321,7 +321,7 @@ static void ShutdownApp(void)
 	// Stop the injector before the final ups so nothing can be sent after
 	// them. Every button gets an up: an extra up when the button is already
 	// up produces no window message, and a held/lost state is always cleared.
-	bool worker_stopped = debounce_stop(&g_app.debounce);
+	bool worker_stopped = debounce_stop(&g_app.debounce, 2000);
 	if (worker_stopped)
 		debounce_flush_all_ups(&g_app.debounce);
 

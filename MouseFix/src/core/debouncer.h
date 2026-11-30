@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <windows.h>
 #include "mouse_hook.h"
+#include "input_target.h"
 
 /* Default thresholds in ms, ordered like MouseButton (Left/Right/Middle/X1/X2/Wheel).
    This is the single source of truth for the fresh-install defaults: debounce_init
@@ -89,6 +90,11 @@ typedef struct
     bool smart_drag_enabled;
 } DebounceButtonConfig;
 
+/* Called only when Smart Drag is about to hold a physical release. False means
+   the release must pass through because the foreground target cannot receive
+   injected input. */
+typedef bool (*DebounceInjectionGate)(LONG screen_x, LONG screen_y);
+
 /* Debounce manager */
 typedef struct
 {
@@ -109,6 +115,7 @@ typedef struct
     uint32_t droppedBatches;
     DebounceInjectEntry inject_queue[DEBOUNCE_INJECT_QUEUE_CAP];
     UINT (WINAPI *send_input)(UINT, LPINPUT, int);
+    DebounceInjectionGate can_inject_to_target;
 
     /* Set once the matching CRITICAL_SECTION is initialized, so cleanup is
        safe to call after a partial init failure. */
@@ -118,7 +125,7 @@ typedef struct
 
 bool debounce_init(DebounceManager *manager);
 void debounce_cleanup(DebounceManager *manager);
-bool debounce_stop(DebounceManager *manager);
+bool debounce_stop(DebounceManager *manager, DWORD timeout_ms);
 void debounce_flush_all_ups(DebounceManager *manager);
 bool debounce_process_event(DebounceManager *manager, const MouseEvent *event);
 void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool enabled);
@@ -134,6 +141,5 @@ bool debounce_is_any_monitored(DebounceManager *manager);
 void debounce_reset_statistics(DebounceManager *manager);
 void debounce_check_deferred_releases(DebounceManager *manager);
 bool debounce_has_pending_releases(DebounceManager *manager);
-void debounce_flush_pending_releases(DebounceManager *manager);
 bool debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count);
 uint64_t debounce_get_timestamp(DebounceManager *manager);
