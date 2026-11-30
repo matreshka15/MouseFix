@@ -140,7 +140,7 @@ Bundle:
 
 ```text
 artifacts\1.0.11.0\MouseFix-1.0.11.0.msixbundle
-SHA256: EC01D8B679059062E793297108CE424C2BD3F41102CC2D392C8A4329F19D2567
+SHA256: 26A311C9C6F5A7F8C81304F94F29448CD77946D866EEE5CBE8B125A953BF1B8E
 ```
 
 The verifier unpacks both packages, unbundles the bundle, and checks identity, publisher, version, architecture, executable names, StartupTask endpoints, languages, five store assets, LICENSE, exe version resources, and packaged/source SHA-256 equality.
