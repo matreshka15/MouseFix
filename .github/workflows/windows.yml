@@ -1,0 +1,41 @@
+name: Windows build and package
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unit tests
+        shell: cmd
+        run: |
+          call build_test.bat
+          if errorlevel 1 exit /b 1
+          MouseFix\tests\test_smart_drag_new.exe
+          if errorlevel 1 exit /b 1
+
+      - name: Release builds
+        shell: cmd
+        run: build_release.bat
+
+      - name: Package MSIX
+        shell: powershell
+        run: .\packaging\package.ps1
+
+      - name: Verify packages
+        shell: powershell
+        run: .\packaging\verify.ps1
+
+      - name: Upload unsigned package
+        uses: actions/upload-artifact@v4
+        with:
+          name: MouseFix-unsigned
+          path: artifacts/**/*.msixbundle
+          if-no-files-found: error

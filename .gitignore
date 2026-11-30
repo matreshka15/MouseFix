@@ -1,6 +1,8 @@
 # Build outputs
 bin/
+artifacts/
 *.obj
+*.exe.manifest
 *.pdb
 *.ilk
 *.exe
