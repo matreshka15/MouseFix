@@ -1,11 +1,65 @@
 #include <stdio.h>
 #include <assert.h>
+#include <strsafe.h>
 #include "../src/core/debouncer.h"
 #include "../src/core/settings_migration.h"
 #include "../src/utils/review_prompt.h"
 #include "../src/utils/review_gate.h"
 #include "../src/ui/ui_geometry.h"
+#include "../src/ui/tray_icon.h"
 #include "../src/utils/store_license.h"
+#include "../src/utils/settings_store.h"
+#include "../src/core/input_target.h"
+
+typedef struct
+{
+    DWORD op;
+} notify_call;
+
+static notify_call g_notify_calls[16];
+static int g_notify_count = 0;
+static DWORD g_notify_fail_op = (DWORD)-1;
+
+static BOOL WINAPI stub_notify(DWORD op, PNOTIFYICONDATAW data)
+{
+    (void)data;
+    if (g_notify_count < (int)(sizeof(g_notify_calls) / sizeof(g_notify_calls[0])))
+        g_notify_calls[g_notify_count].op = op;
+    g_notify_count++;
+    return op == g_notify_fail_op ? FALSE : TRUE;
+}
+
+static int notify_count(DWORD op)
+{
+    int count = 0;
+    for (int i = 0; i < g_notify_count && i < (int)(sizeof(g_notify_calls) / sizeof(g_notify_calls[0])); i++)
+    {
+        if (g_notify_calls[i].op == op)
+            count++;
+    }
+    return count;
+}
+
+static bool allow_injection(LONG x, LONG y)
+{
+    (void)x;
+    (void)y;
+    return true;
+}
+
+static bool deny_injection(LONG x, LONG y)
+{
+    (void)x;
+    (void)y;
+    return false;
+}
+
+static DWORD WINAPI slow_worker(LPVOID unused)
+{
+    (void)unused;
+    Sleep(200);
+    return 0;
+}
 
 static int test_count = 0;
 static int check_count = 0;
@@ -62,6 +116,7 @@ int main(void)
         printf("Init failed\n");
         return 1;
     }
+    manager.can_inject_to_target = allow_injection;
 
     debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, true);
     debounce_set_threshold(&manager, MOUSE_BUTTON_LEFT, 50, 1, 200);
@@ -372,17 +427,7 @@ int main(void)
     CHECK(!debounce_process_event(&manager, &up12), "Right-button move release passes through");
     CHECK(manager.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE, "Right button not CONFIRMING");
 
-    /* Test 13: Exit flush sends a held-back release */
-    TEST("Exit flush sends a held-back release");
-    debounce_reset_statistics(&manager);
-    manager.send_input = stub_send;
-    manager.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
-    manager.buttons[MOUSE_BUTTON_LEFT].releaseWasDrag = true;
-    stub_send_count = 0;
-    debounce_flush_pending_releases(&manager);
-    CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "CONFIRMING flushed to IDLE");
-    CHECK(stub_send_count == 1, "One release sent on exit flush");
-    manager.send_input = NULL;
+    /* Test 13 was removed: production uses debounce_flush_all_ups on exit. */
 
     /* Test 14: Disabling a button clears its state */
     TEST("Disabling a button clears its state");
@@ -415,7 +460,7 @@ int main(void)
         DebounceManager m;
         debounce_init(&m);
         debounce_cleanup(&m);
-        debounce_flush_pending_releases(&m);
+        debounce_flush_all_ups(&m);
         CHECK(!debounce_has_pending_releases(&m), "has_pending false after cleanup");
     }
 
@@ -427,13 +472,21 @@ int main(void)
     CHECK(store_license_resolve(true, false, true) == STORE_LICENSE_EXPIRED, "Inactive trial still EXPIRED");
     CHECK(store_license_resolve(false, true, false) == STORE_LICENSE_UNKNOWN, "Failed query maps to UNKNOWN");
 
+    /* Test 17b: only an expired-to-full transition announces a purchase. */
+    TEST("Store license purchase transition");
+    CHECK(store_license_purchase_completed(STORE_LICENSE_EXPIRED, STORE_LICENSE_FULL),
+          "expired to full means purchase completed");
+    CHECK(!store_license_purchase_completed(STORE_LICENSE_EXPIRED, STORE_LICENSE_UNKNOWN),
+          "unknown query does not announce a purchase");
+    CHECK(!store_license_purchase_completed(STORE_LICENSE_TRIAL, STORE_LICENSE_FULL),
+          "trial to full needs no resume announcement");
+    CHECK(!store_license_purchase_completed(STORE_LICENSE_FULL, STORE_LICENSE_FULL),
+          "repeated full state is not a new purchase");
+
     /* Test 18: Review trigger - block count threshold. */
     TEST("Review trigger: 199 blocks no, 200 blocks yes");
     {
         ReviewDecisionInput in = {0};
-        in.first_run_unix_seconds = 1000;
-        in.now_unix_seconds = 1000 + REVIEW_SECONDS_PER_DAY; /* 1 day old */
-
         in.cumulative_blocks = 199;
         CHECK(!review_should_prompt(&in), "199 blocks does not prompt");
         in.cumulative_blocks = 200;
@@ -449,27 +502,11 @@ int main(void)
         CHECK(!review_should_prompt(&in), "Already prompted does not prompt again");
     }
 
-    /* Test 20: Review trigger - first-run age threshold. */
-    TEST("Review trigger: 7-day first run");
+    TEST("Review trigger: time alone is not value");
     {
         ReviewDecisionInput in = {0};
         in.cumulative_blocks = 0;
-        in.first_run_unix_seconds = 1000;
-        in.now_unix_seconds = 1000 + REVIEW_SECONDS_PER_DAY * 6;   /* 6 days */
-        CHECK(!review_should_prompt(&in), "6 days old does not prompt");
-
-        in.now_unix_seconds = 1000 + REVIEW_SECONDS_PER_DAY * 7;   /* 7 days */
-        CHECK(review_should_prompt(&in), "7 days old prompts");
-    }
-
-    /* Test 21: Review trigger - no first-run date and no blocks stays quiet. */
-    TEST("Review trigger: no signal is silent");
-    {
-        ReviewDecisionInput in = {0};
-        in.cumulative_blocks = 0;
-        in.first_run_unix_seconds = 0;
-        in.now_unix_seconds = 999999999;
-        CHECK(!review_should_prompt(&in), "No blocks and no first-run date stays quiet");
+        CHECK(!review_should_prompt(&in), "zero blocks stays quiet");
     }
 
     /* Test 22: Precision touchpad duplicate down, Smart Drag off.
@@ -961,27 +998,8 @@ int main(void)
               "LEFTUP then RIGHTUP");
     }
 
-    /* Test 36: the shutdown flush sends every pending release in one batch. */
-    TEST("Shutdown flush sends releases for several buttons");
-    debounce_reset_statistics(&manager);
-    clear_queue(&manager);
-    manager.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
-    manager.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_CONFIRMING;
-    manager.buttons[MOUSE_BUTTON_MIDDLE].state = BTN_STATE_CONFIRMING;
-
-    manager.send_input = stub_send_capture;
-    captured_count = 0;
-    debounce_flush_pending_releases(&manager);
-    CHECK(captured_count == 3, "One batch of three releases");
-    CHECK(captured_inputs[0].mi.dwFlags == MOUSEEVENTF_LEFTUP &&
-          captured_inputs[1].mi.dwFlags == MOUSEEVENTF_RIGHTUP &&
-          captured_inputs[2].mi.dwFlags == MOUSEEVENTF_MIDDLEUP,
-          "Batch is LEFTUP, RIGHTUP, MIDDLEUP");
-    CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE &&
-          manager.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE &&
-          manager.buttons[MOUSE_BUTTON_MIDDLE].state == BTN_STATE_IDLE,
-          "All buttons IDLE");
-    manager.send_input = NULL;
+    /* Test 36 was removed: debounce_flush_pending_releases duplicated the
+       shutdown path and had no production caller. */
 
     /* Test 37: invalid button ids are rejected by every accessor. */
     TEST("Invalid button ids are ignored");
@@ -1223,22 +1241,12 @@ int main(void)
     {
         ReviewDecisionInput in = {0};
         in.cumulative_blocks = REVIEW_BLOCK_THRESHOLD;
-        in.now_unix_seconds = 2000000000ULL;
         CHECK(review_gate_should_attempt(false, false, &in),
               "attempt when not prompted and not attempted");
         CHECK(!review_gate_should_attempt(false, true, &in),
               "no second attempt in the same run");
         CHECK(!review_gate_should_attempt(true, false, &in),
               "no attempt after a successful prompt");
-    }
-
-    TEST("Review trigger: clock rollback does not fire");
-    {
-        ReviewDecisionInput in = {0};
-        in.cumulative_blocks = 0;
-        in.first_run_unix_seconds = 2000000000ULL;
-        in.now_unix_seconds = 1900000000ULL; /* clock moved backwards */
-        CHECK(!review_should_prompt(&in), "no prompt on a backwards clock");
     }
 
     /* Slow click followed by a press whose up arrives before the injected
@@ -1360,7 +1368,7 @@ int main(void)
     debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, true);
     debounce_reset_statistics(&manager);
 
-    TEST("Queue overflow drops a whole replay and resets the button");
+    TEST("Queue overflow keeps a replay release available for retry");
     debounce_reset_statistics(&manager);
     clear_queue(&manager);
     debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, true);
@@ -1389,15 +1397,21 @@ int main(void)
         CHECK(manager.inject_count == DEBOUNCE_INJECT_QUEUE_CAP - 1,
               "queue not partially written");
         CHECK(manager.droppedBatches == 1, "dropped batch counted");
-        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
-              "state reset after the drop");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+              "held release remains pending");
         CHECK(!manager.buttons[MOUSE_BUTTON_LEFT].replayInflight,
               "no phantom in-flight replay");
+
+        clear_queue(&manager);
+        debounce_check_deferred_releases(&manager);
+        CHECK(manager.inject_count == 1, "release retried after room appears");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "release completes after retry");
     }
     clear_queue(&manager);
     debounce_reset_statistics(&manager);
 
-    TEST("Queue overflow on a held release is counted");
+    TEST("Queue overflow on a held release keeps CONFIRMING");
     debounce_reset_statistics(&manager);
     clear_queue(&manager);
     {
@@ -1408,8 +1422,59 @@ int main(void)
             debounce_get_timestamp(&manager) - 200000ULL;
         debounce_check_deferred_releases(&manager);
         CHECK(manager.droppedBatches == 1, "dropped release counted");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+              "release state kept for retry");
+
+        clear_queue(&manager);
+        debounce_check_deferred_releases(&manager);
+        CHECK(manager.inject_count == 1, "release queued on the next timer");
         CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
-              "state released");
+              "release completes after retry");
+    }
+    clear_queue(&manager);
+    debounce_reset_statistics(&manager);
+
+    TEST("Queue overflow preserves configuration-triggered releases");
+    debounce_reset_statistics(&manager);
+    clear_queue(&manager);
+    {
+        manager.inject_count = DEBOUNCE_INJECT_QUEUE_CAP;
+        manager.droppedBatches = 0;
+
+        manager.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        manager.buttons[MOUSE_BUTTON_LEFT].releaseWasDrag = true;
+        debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, false);
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+              "disable keeps the release after queue failure");
+        clear_queue(&manager);
+        debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, false);
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "disable retries and clears the release");
+
+        debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, true);
+        manager.inject_count = DEBOUNCE_INJECT_QUEUE_CAP;
+        manager.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_CONFIRMING;
+        manager.buttons[MOUSE_BUTTON_RIGHT].releaseWasDrag = true;
+        debounce_set_smart_drag(&manager, MOUSE_BUTTON_RIGHT, false);
+        CHECK(manager.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_CONFIRMING,
+              "Smart Drag disable keeps the release after queue failure");
+        clear_queue(&manager);
+        debounce_set_smart_drag(&manager, MOUSE_BUTTON_RIGHT, false);
+        CHECK(manager.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE,
+              "Smart Drag disable retries and clears the release");
+
+        manager.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        manager.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_CONFIRMING;
+        manager.inject_count = DEBOUNCE_INJECT_QUEUE_CAP;
+        debounce_reset_statistics(&manager);
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING &&
+              manager.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_CONFIRMING,
+              "reset keeps releases after queue failure");
+        clear_queue(&manager);
+        debounce_reset_statistics(&manager);
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE &&
+              manager.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE,
+              "reset retries and clears releases");
     }
     clear_queue(&manager);
     debounce_reset_statistics(&manager);
@@ -1418,7 +1483,7 @@ int main(void)
     clear_queue(&manager);
     captured_count = 0;
     manager.send_input = stub_send_capture;
-    CHECK(debounce_stop(&manager), "stop is a no-op without a worker");
+    CHECK(debounce_stop(&manager, 2000), "stop is a no-op without a worker");
     debounce_flush_all_ups(&manager);
     CHECK(captured_count == 5, "five ups sent");
     if (captured_count == 5)
@@ -1435,6 +1500,196 @@ int main(void)
     }
     manager.send_input = stub_send;
 
+    TEST("Settings round-trip under a real registry key");
+    {
+        wchar_t path[128];
+        StringCchPrintfW(path, ARRAYSIZE(path),
+                         L"Software\\MouseFixTests\\%lu_roundtrip",
+                         (unsigned long)GetCurrentProcessId());
+        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+
+        HKEY key = NULL;
+        LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
+        CHECK(opened == ERROR_SUCCESS, "test key created");
+        if (opened == ERROR_SUCCESS)
+        {
+            SettingsData outgoing = {0};
+            for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+            {
+                outgoing.buttons[i].threshold_ms = 21 + (uint32_t)i;
+                outgoing.buttons[i].monitored = (i % 2) == 0;
+                outgoing.buttons[i].smart_drag_enabled = i >= 3;
+            }
+            outgoing.cumulative_blocks = 12345;
+            outgoing.review_prompted = true;
+            outgoing.trial_expired_notified = true;
+
+            CHECK(settings_save(key, &outgoing), "settings save succeeds");
+            SettingsData incoming = {0};
+            for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+                incoming.buttons[i].threshold_ms = 99;
+            CHECK(settings_load(key, &incoming), "settings load succeeds");
+            bool same = true;
+            for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+            {
+                same = same &&
+                       incoming.buttons[i].threshold_ms == outgoing.buttons[i].threshold_ms &&
+                       incoming.buttons[i].monitored == outgoing.buttons[i].monitored &&
+                       incoming.buttons[i].smart_drag_enabled == outgoing.buttons[i].smart_drag_enabled;
+            }
+            CHECK(same, "button settings round-trip");
+            CHECK(incoming.cumulative_blocks == outgoing.cumulative_blocks &&
+                  incoming.review_prompted && incoming.trial_expired_notified,
+                  "bookkeeping round-trips");
+            DWORD type = 0;
+            DWORD size = 0;
+            CHECK(RegQueryValueExW(key, L"InstallTime", NULL, &type, NULL, &size) ==
+                  ERROR_FILE_NOT_FOUND,
+                  "obsolete InstallTime is removed");
+            RegCloseKey(key);
+        }
+        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+    }
+
+    TEST("Missing settings preserve caller defaults");
+    {
+        wchar_t path[128];
+        StringCchPrintfW(path, ARRAYSIZE(path),
+                         L"Software\\MouseFixTests\\%lu_missing",
+                         (unsigned long)GetCurrentProcessId());
+        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+        HKEY key = NULL;
+        LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
+        CHECK(opened == ERROR_SUCCESS, "empty test key created");
+        if (opened == ERROR_SUCCESS)
+        {
+            SettingsData data = {0};
+            for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+            {
+                data.buttons[i].threshold_ms = 77;
+                data.buttons[i].monitored = true;
+                data.buttons[i].smart_drag_enabled = true;
+            }
+            CHECK(settings_load(key, &data), "missing values are not an error");
+            CHECK(data.buttons[0].threshold_ms == 77 && data.buttons[0].monitored &&
+                  data.buttons[0].smart_drag_enabled,
+                  "missing values keep defaults");
+            RegCloseKey(key);
+        }
+        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+    }
+
+    TEST("Legacy Smart Drag migration loads correctly");
+    {
+        wchar_t path[128];
+        StringCchPrintfW(path, ARRAYSIZE(path),
+                         L"Software\\MouseFixTests\\%lu_legacy",
+                         (unsigned long)GetCurrentProcessId());
+        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+        HKEY key = NULL;
+        LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
+        CHECK(opened == ERROR_SUCCESS, "legacy test key created");
+        if (opened == ERROR_SUCCESS)
+        {
+            DWORD legacy = 1;
+            RegSetValueExW(key, L"HybridHeuristic", 0, REG_DWORD,
+                           (const BYTE *)&legacy, sizeof(legacy));
+
+            SettingsData data = {0};
+            CHECK(settings_load(key, &data), "legacy value loads");
+            CHECK(data.buttons[MOUSE_BUTTON_LEFT].smart_drag_enabled,
+                  "legacy value enables the left button");
+            CHECK(!data.buttons[MOUSE_BUTTON_RIGHT].smart_drag_enabled &&
+                  !data.buttons[MOUSE_BUTTON_MIDDLE].smart_drag_enabled,
+                  "legacy value leaves other buttons off");
+            CHECK(settings_save(key, &data), "migrated settings save");
+            DWORD type = 0;
+            DWORD size = 0;
+            CHECK(RegQueryValueExW(key, L"HybridHeuristic", NULL, &type, NULL, &size) ==
+                  ERROR_FILE_NOT_FOUND,
+                  "legacy value is removed after a successful save");
+            RegCloseKey(key);
+        }
+        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+    }
+
+    TEST("Read-only save fails without deleting migration data");
+    {
+        wchar_t path[128];
+        StringCchPrintfW(path, ARRAYSIZE(path),
+                         L"Software\\MouseFixTests\\%lu_readonly",
+                         (unsigned long)GetCurrentProcessId());
+        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+
+        HKEY write_key = NULL;
+        LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &write_key, NULL);
+        CHECK(opened == ERROR_SUCCESS, "read-only fixture created");
+        if (opened == ERROR_SUCCESS)
+        {
+            DWORD legacy = 1;
+            DWORD smart = 1;
+            RegSetValueExW(write_key, L"HybridHeuristic", 0, REG_DWORD,
+                           (const BYTE *)&legacy, sizeof(legacy));
+            RegSetValueExW(write_key, L"Btn0_SmartDrag", 0, REG_DWORD,
+                           (const BYTE *)&smart, sizeof(smart));
+            RegCloseKey(write_key);
+        }
+
+        HKEY read_key = NULL;
+        opened = RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_READ, &read_key);
+        CHECK(opened == ERROR_SUCCESS, "read-only key opened");
+        if (opened == ERROR_SUCCESS)
+        {
+            SettingsData data = {0};
+            SetLastError(ERROR_SUCCESS);
+            CHECK(!settings_save(read_key, &data), "read-only save fails");
+            CHECK(GetLastError() != ERROR_SUCCESS, "read-only save reports an error");
+            RegCloseKey(read_key);
+        }
+
+        HKEY verify_key = NULL;
+        opened = RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_READ, &verify_key);
+        if (opened == ERROR_SUCCESS)
+        {
+            DWORD value = 0;
+            DWORD size = sizeof(value);
+            CHECK(RegQueryValueExW(verify_key, L"HybridHeuristic", NULL, NULL,
+                                   (BYTE *)&value, &size) == ERROR_SUCCESS && value == 1,
+                  "legacy value survives failed save");
+            size = sizeof(value);
+            CHECK(RegQueryValueExW(verify_key, L"Btn0_SmartDrag", NULL, NULL,
+                                   (BYTE *)&value, &size) == ERROR_SUCCESS && value == 1,
+                  "per-button value survives failed save");
+            RegCloseKey(verify_key);
+        }
+        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+    }
+
+    TEST("Malformed value reports an error and keeps the default");
+    {
+        wchar_t path[128];
+        StringCchPrintfW(path, ARRAYSIZE(path),
+                         L"Software\\MouseFixTests\\%lu_malformed",
+                         (unsigned long)GetCurrentProcessId());
+        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+        HKEY key = NULL;
+        LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
+        CHECK(opened == ERROR_SUCCESS, "malformed test key created");
+        if (opened == ERROR_SUCCESS)
+        {
+            const wchar_t *bad = L"fifty";
+            RegSetValueExW(key, L"Btn0_Threshold", 0, REG_SZ,
+                           (const BYTE *)bad, (DWORD)((wcslen(bad) + 1) * sizeof(wchar_t)));
+
+            SettingsData data = {0};
+            data.buttons[0].threshold_ms = 77;
+            CHECK(!settings_load(key, &data), "malformed value is reported");
+            CHECK(data.buttons[0].threshold_ms == 77, "malformed value keeps the default");
+            RegCloseKey(key);
+        }
+        RegDeleteTreeW(HKEY_CURRENT_USER, path);
+    }
+
     TEST("Input box centers in a negative-origin work area");
     {
         RECT work = {-1920, 0, 0, 1080};
@@ -1447,6 +1702,198 @@ int main(void)
         POINT p = ui_center_in_workarea(&work, 320, 160);
         CHECK(p.x == 800 && p.y == 440, "primary centered");
     }
+
+    TEST("Input box layout scales with the target DPI");
+    {
+        InputBoxLayout normal = ui_make_input_box_layout(96);
+        CHECK(normal.window.right == 320 && normal.window.bottom == 160,
+              "96 DPI window is 320x160");
+        CHECK(normal.label.left == 20 && normal.edit.top == 50 && normal.ok.right == 150,
+              "96 DPI controls use base positions");
+
+        InputBoxLayout medium = ui_make_input_box_layout(144);
+        CHECK(medium.window.right == 480 && medium.window.bottom == 240,
+              "144 DPI window is 480x240");
+        CHECK(medium.label.left == 30 && medium.edit.top == 75 && medium.ok.right == 225,
+              "144 DPI controls scale by 1.5");
+
+        InputBoxLayout large = ui_make_input_box_layout(192);
+        CHECK(large.window.right == 640 && large.window.bottom == 320,
+              "192 DPI window is 640x320");
+        CHECK(large.cancel.left == 320 && large.cancel.bottom == 240,
+              "192 DPI controls scale by 2");
+    }
+
+    TEST("Tray add fails cleanly and reports it");
+    {
+        TrayIconManager tray = {0};
+        tray.hwnd = (HWND)(uintptr_t)1;
+        tray.notify_data.cbSize = sizeof(tray.notify_data);
+        tray.notify_data.hIcon = CopyIcon(LoadIconW(NULL, IDI_APPLICATION));
+        tray.shell_notify_icon = stub_notify;
+        g_notify_count = 0;
+        g_notify_fail_op = NIM_ADD;
+
+        CHECK(!tray_icon_add(&tray), "NIM_ADD failure is returned");
+        CHECK(!tray.added, "failed add is not marked added");
+        g_notify_fail_op = (DWORD)-1;
+        CHECK(tray_icon_add(&tray), "retry succeeds");
+        CHECK(tray.added, "successful retry is marked added");
+        tray_icon_remove(&tray);
+    }
+
+    TEST("Tray set-version failure removes the half-added icon");
+    {
+        TrayIconManager tray = {0};
+        tray.hwnd = (HWND)(uintptr_t)1;
+        tray.notify_data.cbSize = sizeof(tray.notify_data);
+        tray.notify_data.hIcon = CopyIcon(LoadIconW(NULL, IDI_APPLICATION));
+        tray.shell_notify_icon = stub_notify;
+        g_notify_count = 0;
+        g_notify_fail_op = NIM_SETVERSION;
+
+        CHECK(!tray_icon_add(&tray), "NIM_SETVERSION failure is returned");
+        CHECK(!tray.added, "half-added icon is not marked added");
+        CHECK(notify_count(NIM_DELETE) == 1, "half-added icon is deleted");
+        tray_icon_remove(&tray);
+    }
+
+    TEST("Tray restore returns the real add result");
+    {
+        TrayIconManager tray = {0};
+        tray.hwnd = (HWND)(uintptr_t)1;
+        tray.notify_data.cbSize = sizeof(tray.notify_data);
+        tray.notify_data.hIcon = CopyIcon(LoadIconW(NULL, IDI_APPLICATION));
+        tray.shell_notify_icon = stub_notify;
+        g_notify_count = 0;
+        g_notify_fail_op = NIM_ADD;
+
+        CHECK(!tray_icon_restore(&tray), "failed restore is reported");
+        g_notify_fail_op = (DWORD)-1;
+        CHECK(tray_icon_restore(&tray), "later restore succeeds");
+        CHECK(tray.added, "restored icon is marked added");
+        tray_icon_remove(&tray);
+    }
+
+    TEST("Unadded tray balloons do not keep NIF_INFO");
+    {
+        TrayIconManager tray = {0};
+        tray.hwnd = (HWND)(uintptr_t)1;
+        tray.notify_data.cbSize = sizeof(tray.notify_data);
+        tray.shell_notify_icon = stub_notify;
+        g_notify_count = 0;
+        g_notify_fail_op = (DWORD)-1;
+
+        CHECK(!tray_icon_show_balloon(&tray, L"title", L"text", NIIF_INFO, 1000),
+              "unadded balloon is not sent");
+        CHECK((tray.notify_data.uFlags & NIF_INFO) == 0,
+              "NIF_INFO is cleared on the unadded path");
+    }
+
+    TEST("Timed-out worker keeps its resources until it exits");
+    {
+        DebounceManager lifecycle;
+        CHECK(debounce_init(&lifecycle), "lifecycle init");
+        lifecycle.inject_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+        CHECK(lifecycle.inject_event != NULL, "lifecycle event");
+        lifecycle.inject_thread = CreateThread(NULL, 0, slow_worker, NULL, 0, NULL);
+        CHECK(lifecycle.inject_thread != NULL, "lifecycle worker");
+
+        CHECK(!debounce_stop(&lifecycle, 10), "stop reports timeout");
+        CHECK(lifecycle.inject_thread != NULL, "timed-out handle is retained");
+        debounce_cleanup(&lifecycle);
+        CHECK(lifecycle.inject_thread != NULL, "cleanup does not forget a live worker");
+        CHECK(lifecycle.inject_event != NULL, "event survives while worker may use it");
+        CHECK(lifecycle.cs_ready && lifecycle.inject_cs_ready,
+              "critical sections survive while worker may use them");
+
+        Sleep(250);
+        debounce_cleanup(&lifecycle);
+        CHECK(lifecycle.inject_thread == NULL, "handle closes after the worker exits");
+        CHECK(lifecycle.inject_event == NULL, "event closes after the worker exits");
+        CHECK(!lifecycle.cs_ready && !lifecycle.inject_cs_ready,
+              "critical sections close after the worker exits");
+    }
+
+    TEST("Integrity levels only allow equal or lower targets");
+    CHECK(input_target_level_allowed(0x2000, 0x1000), "low target from medium");
+    CHECK(input_target_level_allowed(0x2000, 0x2000), "equal target from medium");
+    CHECK(!input_target_level_allowed(0x2000, 0x3000), "high target from medium");
+    CHECK(!input_target_level_allowed(0, 0x2000), "unknown current level is unsafe");
+    CHECK(!input_target_level_allowed(0x2000, 0), "unknown target level is unsafe");
+
+    TEST("Unsafe target passes a long-press release");
+    debounce_reset_statistics(&manager);
+    clear_queue(&manager);
+    manager.can_inject_to_target = deny_injection;
+    debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, true);
+    debounce_set_smart_drag(&manager, MOUSE_BUTTON_LEFT, true);
+    debounce_set_threshold(&manager, MOUSE_BUTTON_LEFT, 50, 1, 200);
+    {
+        uint64_t t = 210000000ULL;
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.timestamp = t;
+        down.is_down = true;
+        down.x = 10;
+        down.y = 10;
+        CHECK(!debounce_process_event(&manager, &down), "DOWN passes");
+
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = t + 300000;
+        CHECK(!debounce_process_event(&manager, &up), "long UP passes when injection is unsafe");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "state stays IDLE");
+        CHECK(manager.inject_count == 0, "nothing queued");
+    }
+
+    TEST("Unsafe target passes a moved release");
+    debounce_reset_statistics(&manager);
+    clear_queue(&manager);
+    {
+        uint64_t t = 211000000ULL;
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.timestamp = t;
+        down.is_down = true;
+        down.x = 10;
+        down.y = 10;
+        CHECK(!debounce_process_event(&manager, &down), "DOWN passes");
+
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = t + 100000;
+        up.x = 16;
+        CHECK(!debounce_process_event(&manager, &up), "moved UP passes when injection is unsafe");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "state stays IDLE after moved release");
+        CHECK(manager.inject_count == 0, "nothing queued after moved release");
+    }
+
+    TEST("Safe target still gets Smart Drag");
+    debounce_reset_statistics(&manager);
+    clear_queue(&manager);
+    manager.can_inject_to_target = allow_injection;
+    {
+        uint64_t t = 212000000ULL;
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.timestamp = t;
+        down.is_down = true;
+        down.x = 10;
+        down.y = 10;
+        CHECK(!debounce_process_event(&manager, &down), "DOWN passes");
+
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = t + 300000;
+        CHECK(debounce_process_event(&manager, &up), "safe long UP is held");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+              "safe target still enters CONFIRMING");
+    }
+    debounce_reset_statistics(&manager);
+    clear_queue(&manager);
 
     /* Summary */
     printf("\n================================================\n");
