@@ -2,6 +2,30 @@
 
 MouseFix ships through the Microsoft Store. This file records what changed in the source.
 
+## 1.0.11 — 2026-11-30
+
+- Let drag releases pass through when the target runs at a higher integrity level, so an administrator window cannot be left holding the button.
+- Keep injection resources alive when the worker times out, and retry releases that could not enter a full queue.
+- Retry the tray icon after an Explorer restart or a failed `NIM_SETVERSION` instead of reporting success.
+- Re-check the Store license when the tray menu opens; trial users can buy before expiry, and a completed purchase resumes filtering without a restart.
+- Keep the legacy Smart Drag value when settings cannot be saved, and show the user that the save failed.
+- Ask for a review only after 200 filtered clicks; “No thanks” now means no more prompts.
+- Open the Store review page directly instead of calling the native rate-and-review API.
+- Size the threshold box with the DPI of the monitor under the cursor.
+- Replace the startup script's recursive file search with an explicit architecture-aware path.
+
+中文
+
+- 前台是管理员权限窗口时直接放行拖拽松开，不让窗口停在按键按下的状态。
+- 注入线程超时后保留仍在使用的资源；队列满时不再丢掉待补发的松开。
+- 资源管理器重启或 `NIM_SETVERSION` 失败后会继续重试托盘图标，不再假报成功。
+- 打开托盘菜单时重新检查商店许可证；试用中也能购买，买完不用重启就能恢复过滤。
+- 设置写不进去时保留旧迁移值，并明确告诉用户没有保存成功。
+- 只有拦下 200 次误触后才询问评价；“不用了，谢谢”就是不再询问。
+- 评价按钮直接打开商店评价页，不再调用原生评价接口。
+- 阈值输入框按鼠标所在显示器的 DPI 布局。
+- 开机启动脚本不再递归搜索目录，改为明确的架构和 exe 路径。
+
 ## 1.0.10 — 2026-11-26
 
 - Fix a stuck-button race when a slow click's replay overlaps the next release: a physical up now waits behind the injected replay batch.
