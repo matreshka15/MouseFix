@@ -12,6 +12,7 @@ typedef struct
 	HINSTANCE hInstance;
 	int icon_id;
 	bool added;
+	BOOL (WINAPI *shell_notify_icon)(DWORD, PNOTIFYICONDATAW);
 } TrayIconManager;
 
 // Initialize tray icon manager

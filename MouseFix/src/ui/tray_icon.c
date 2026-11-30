@@ -5,6 +5,8 @@
 #include <strsafe.h>
 #include <commctrl.h>
 
+#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+
 /* Load the icon on demand: remove/restore after an Explorer restart destroys
    the old handle, and add must put a real icon back. */
 static bool tray_icon_ensure_icon(TrayIconManager *manager)
@@ -28,6 +30,7 @@ bool tray_icon_init(TrayIconManager *manager, HWND hwnd, HINSTANCE hInstance, in
 	manager->hInstance = hInstance;
 	manager->icon_id = icon_id;
 	manager->added = false;
+	manager->shell_notify_icon = Shell_NotifyIconW;
 
 	// Initialize NOTIFYICONDATA
 	memset(&manager->notify_data, 0, sizeof(NOTIFYICONDATA));
@@ -39,32 +42,35 @@ bool tray_icon_init(TrayIconManager *manager, HWND hwnd, HINSTANCE hInstance, in
 	manager->notify_data.uVersion = NOTIFYICON_VERSION_4;
 
 	if (!tray_icon_ensure_icon(manager))
-	{
 		return false;
-	}
 
 	// Register taskbar created message
 	manager->taskbar_created_msg = RegisterWindowMessage(L"TaskbarCreated");
-
-	return true;
+	return manager->taskbar_created_msg != 0;
 }
 
 // Add icon to system tray
 bool tray_icon_add(TrayIconManager *manager)
 {
-	if (!manager)
+	if (!manager || !manager->shell_notify_icon)
 		return false;
 
 	if (!tray_icon_ensure_icon(manager))
 		return false;
 
-	if (!Shell_NotifyIcon(NIM_ADD, &manager->notify_data))
+	if (!manager->shell_notify_icon(NIM_ADD, &manager->notify_data))
 		return false;
 
-	if (!Shell_NotifyIcon(NIM_SETVERSION, &manager->notify_data))
-		return false;
-
+	/* NIM_ADD succeeded, so the shell owns an icon even if SETVERSION fails.
+	   Remove it again or the next retry cannot add cleanly. */
 	manager->added = true;
+	if (!manager->shell_notify_icon(NIM_SETVERSION, &manager->notify_data))
+	{
+		manager->shell_notify_icon(NIM_DELETE, &manager->notify_data);
+		manager->added = false;
+		return false;
+	}
+
 	return true;
 }
 
@@ -74,9 +80,9 @@ void tray_icon_remove(TrayIconManager *manager)
 	if (!manager)
 		return;
 
-	if (manager->added)
+	if (manager->added && manager->shell_notify_icon)
 	{
-		Shell_NotifyIcon(NIM_DELETE, &manager->notify_data);
+		manager->shell_notify_icon(NIM_DELETE, &manager->notify_data);
 		manager->added = false;
 	}
 
@@ -96,12 +102,7 @@ bool tray_icon_restore(TrayIconManager *manager)
 	if (manager->added)
 		tray_icon_remove(manager);
 
-	// Try to add icon back - silently handle errors
-	// This fixes Issue #4: Error every time screen resolution changes
-	// Even if Shell_NotifyIcon fails, the program continues to work correctly
-	tray_icon_add(manager);
-
-	return true;
+	return tray_icon_add(manager);
 }
 
 // Update tooltip text
@@ -112,10 +113,8 @@ bool tray_icon_set_tooltip(TrayIconManager *manager, const wchar_t *tooltip)
 
 	StringCchCopy(manager->notify_data.szTip, ARRAYSIZE(manager->notify_data.szTip), tooltip);
 
-	if (manager->added)
-	{
-		return Shell_NotifyIcon(NIM_MODIFY, &manager->notify_data) != 0;
-	}
+	if (manager->added && manager->shell_notify_icon)
+		return manager->shell_notify_icon(NIM_MODIFY, &manager->notify_data) != 0;
 
 	return true;
 }
@@ -133,12 +132,10 @@ bool tray_icon_show_balloon(TrayIconManager *manager, const wchar_t *title, cons
 	manager->notify_data.dwInfoFlags = info_flags;
 	manager->notify_data.uTimeout = timeout;
 
-	if (manager->added)
-	{
-		bool result = Shell_NotifyIcon(NIM_MODIFY, &manager->notify_data) != 0;
-		manager->notify_data.uFlags &= ~NIF_INFO;
-		return result;
-	}
+	bool result = false;
+	if (manager->added && manager->shell_notify_icon)
+		result = manager->shell_notify_icon(NIM_MODIFY, &manager->notify_data) != 0;
 
-	return false;
+	manager->notify_data.uFlags &= ~NIF_INFO;
+	return result;
 }

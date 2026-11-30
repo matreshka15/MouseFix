@@ -39,6 +39,12 @@ static inline StoreLicenseState store_license_resolve(bool query_ok, bool is_act
 	return store_license_map(is_active, is_trial);
 }
 
+/* Only this transition means a user bought while the app was already open. */
+static inline bool store_license_purchase_completed(StoreLicenseState previous, StoreLicenseState current)
+{
+	return previous == STORE_LICENSE_EXPIRED && current == STORE_LICENSE_FULL;
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -46,12 +52,6 @@ extern "C" {
 /* Query the Store license. Blocks until the async call returns, so call it
    from a worker thread. Never fails hard: any error yields UNKNOWN. */
 void store_license_query(StoreLicenseInfo *out);
-
-/* Try to open the native rate-and-review dialog. Returns true when the native
-   dialog was launched; false when it is unavailable (an OS too old to expose
-   it, or no package identity), in which case the caller should fall back to
-   the ms-windows-store review URL. Does not block the caller. */
-bool store_license_request_rate_and_review(void);
 
 #ifdef __cplusplus
 }
