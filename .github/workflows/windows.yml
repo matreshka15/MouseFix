@@ -88,11 +88,9 @@ jobs:
         shell: powershell
         run: .\packaging\verify.ps1
 
-      - name: Upload unsigned package
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: MouseFix-unsigned
-          path: artifacts/**/*.msixbundle
-          if-no-files-found: error
-          retention-days: 7
+      - name: Record package hash
+        shell: powershell
+        run: |
+          Get-ChildItem artifacts -Recurse -Filter *.msixbundle |
+            ForEach-Object { Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256 } |
+            Format-Table Algorithm, Hash, Path -AutoSize
