@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <windows.h>
 #include "mouse_hook.h"
+#include "input_target.h"
 
 /* Default thresholds in ms, ordered like MouseButton (Left/Right/Middle/X1/X2/Wheel).
    This is the single source of truth for the fresh-install defaults: debounce_init
@@ -57,7 +58,13 @@ typedef struct
     bool isMonitored;
     bool smartDragEnabled;
     bool releaseWasDrag;
-    uint8_t _padding[1];
+    /* A replayed up+down batch is queued or being sent. While it is in
+       flight, a physical up must wait behind it or the target sees the
+       events out of order and the button looks held. */
+    bool replayInflight;
+    uint64_t gatedUpTime;
+    bool upGated;
+    uint8_t _padding[5];
 } __declspec(align(64)) ButtonDebounceData;
 
 /* Cap on pending injected events. Only a drag release plus a replayed press
@@ -70,6 +77,8 @@ typedef struct
 {
     INPUT input;
     MouseButton button;
+    /* Set on the replayed press: sending this entry ends the replay. */
+    bool completes_replay;
 } DebounceInjectEntry;
 
 /* One button's settings, read under the manager lock. The UI and the
@@ -80,6 +89,11 @@ typedef struct
     bool monitored;
     bool smart_drag_enabled;
 } DebounceButtonConfig;
+
+/* Called only when Smart Drag is about to hold a physical release. False means
+   the release must pass through because the foreground target cannot receive
+   injected input. */
+typedef bool (*DebounceInjectionGate)(LONG screen_x, LONG screen_y);
 
 /* Debounce manager */
 typedef struct
@@ -98,8 +112,10 @@ typedef struct
     HANDLE inject_thread;
     volatile LONG inject_stop;
     int inject_count;
+    uint32_t droppedBatches;
     DebounceInjectEntry inject_queue[DEBOUNCE_INJECT_QUEUE_CAP];
     UINT (WINAPI *send_input)(UINT, LPINPUT, int);
+    DebounceInjectionGate can_inject_to_target;
 
     /* Set once the matching CRITICAL_SECTION is initialized, so cleanup is
        safe to call after a partial init failure. */
@@ -109,6 +125,8 @@ typedef struct
 
 bool debounce_init(DebounceManager *manager);
 void debounce_cleanup(DebounceManager *manager);
+bool debounce_stop(DebounceManager *manager, DWORD timeout_ms);
+void debounce_flush_all_ups(DebounceManager *manager);
 bool debounce_process_event(DebounceManager *manager, const MouseEvent *event);
 void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool enabled);
 DebounceButtonConfig debounce_get_button_config(DebounceManager *manager, MouseButton button);
@@ -123,6 +141,5 @@ bool debounce_is_any_monitored(DebounceManager *manager);
 void debounce_reset_statistics(DebounceManager *manager);
 void debounce_check_deferred_releases(DebounceManager *manager);
 bool debounce_has_pending_releases(DebounceManager *manager);
-void debounce_flush_pending_releases(DebounceManager *manager);
-void debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count);
+bool debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count);
 uint64_t debounce_get_timestamp(DebounceManager *manager);

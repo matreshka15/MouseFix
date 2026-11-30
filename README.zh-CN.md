@@ -52,14 +52,14 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 | 开机自启 | 默认开，能在「设置 > 应用 > 启动」里关 | 不自动注册，跑一次 `add_to_startup.ps1` |
 | 适合谁 | 装完就忘，不想管版本 | 想看代码、自己定版本 |
 
-两列对应同一份源码，商店版即由本仓库编译而成。当前版本 1.0.9，更早的改动记录在 [CHANGELOG.md](CHANGELOG.md)。
+两列对应同一份源码，商店版即由本仓库编译而成。当前版本 1.0.11，更早的改动记录在 [CHANGELOG.md](CHANGELOG.md)。
 
 <details>
 <summary>从源码编译</summary>
 
 1. 用 Visual Studio 2022 打开 `MouseFix/MouseFix.sln`。
 2. 选 `Release`，编 `x64`、`x86` 或 `ARM64`；也可以跑 `build_release.bat`，一次编出三个架构。
-3. 把 `add_to_startup.ps1` 放到 exe 同目录，跑一次，即可注册开机自启。
+3. 把 `add_to_startup.ps1` 放到 exe 同目录，运行一次 `.\add_to_startup.ps1`，即可注册开机自启。想取消时运行 `.\add_to_startup.ps1 -Remove`；默认用 Startup 文件夹，也可以用 `-Method Registry` 写当前用户的 Run 项。
 
 设置存在 `HKCU\Software\MouseFix`。
 
@@ -77,7 +77,9 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 
 不同鼠标的抖动特性存在差异。左键、右键、中键、两个侧键及滚轮，共六个输入通道，均可独立设置阈值，调节范围为 1–200ms。
 
-拖拽保护（Smart Drag）从 1.0.9 起支持按按键开关，默认只开左键。
+拖拽保护（Smart Drag）从 1.0.9 起支持按按键开关，默认只开左键。如果手势软件在松开按键时启动程序，请关闭该按键的拖拽保护；延迟发出的松开可能让新窗口无法拿到前台。
+
+前台是管理员权限窗口时，MouseFix 会直接放行拖拽松开。Windows 不允许普通权限进程往更高权限窗口补发输入，硬压住松开会让窗口以为按键一直按着。点击和滚轮过滤仍然工作。
 
 <img src="assets/presets-zh.jpg" alt="MouseFix 阈值预设" width="100%">
 
@@ -89,9 +91,11 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 
 ## 隐私
 
-MouseFix 不连接网络、不写入日志、不收集遥测数据，所有数据均保留在本机。正式发布版本的日志代码不参与编译，因此并不存在。
+MouseFix 不收集遥测，也不保存鼠标事件。设置和累计拦截次数只留在本机。
 
-程序仅读取按键类型、指针位置与滚轮方向，不获取任何点击内容或键入文本。
+启动和重新检查购买状态时，程序会调用 Windows 商店接口。这个系统接口可能联网，但不会带走鼠标数据。只有你主动打开商店、GitHub 或邮件链接时，程序才会启动对应应用。
+
+Release 版本不包含日志代码。
 
 ## 许可
 

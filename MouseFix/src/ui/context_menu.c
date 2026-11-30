@@ -103,7 +103,7 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 	{
 		wchar_t trial_text[THRESHOLD_TEXT_BUFFER_SIZE];
 		StringCchPrintf(trial_text, THRESHOLD_TEXT_BUFFER_SIZE, loc_str(LOC_TRIAL_DAYS_LEFT), license->days_remaining);
-		InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, trial_text);
+		InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING, IDM_TRIAL_BUY, trial_text);
 		InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 	}
 	else if (license && license->state == STORE_LICENSE_EXPIRED)
@@ -287,6 +287,9 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_TAGLINE));
 	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_PRIVACY));
+	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING, IDM_HELP_ISSUES, loc_str(LOC_HELP_ISSUES));
+	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING, IDM_HELP_EMAIL, loc_str(LOC_HELP_EMAIL));
 	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
 	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING, IDM_ABOUT_OPEN_STORE, loc_str(LOC_ABOUT_STORE));

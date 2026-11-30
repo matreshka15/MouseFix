@@ -64,6 +64,18 @@ static uint64_t timestamp_to_ms(uint64_t timestamp)
     return timestamp / 1000;
 }
 
+/* Fill an INPUT for a mouse event MouseFix injects. Every injected event
+   carries the magic tag so harnesses can tell a replay from their own
+   synthetic input. */
+static void fill_mouse_input(INPUT *input, DWORD flags, DWORD mouse_data)
+{
+    memset(input, 0, sizeof(*input));
+    input->type = INPUT_MOUSE;
+    input->mi.dwFlags = flags;
+    input->mi.mouseData = mouse_data;
+    input->mi.dwExtraInfo = MOUSEFIX_INJECT_MAGIC;
+}
+
 /* Fill an INPUT for releasing one button. Returns false for wheel. */
 static bool get_button_up(MouseButton button, DWORD *flags, DWORD *mouse_data)
 {
@@ -122,26 +134,51 @@ static bool get_button_down(MouseButton button, DWORD *flags, DWORD *mouse_data)
     }
 }
 
-/* Take a held-back release for one button. Called with manager->cs held.
-   Returns true when an INPUT was filled; the caller owns sending it. */
-static bool take_pending_release_locked(DebounceManager *manager, MouseButton button, INPUT *input)
+/* Build a held-back release without changing state. Called with manager->cs
+   held; the caller commits only after the event is queued. */
+static bool build_pending_release_locked(DebounceManager *manager, MouseButton button, INPUT *input)
 {
     ButtonDebounceData *data = &manager->buttons[button];
     if (data->state != BTN_STATE_CONFIRMING)
         return false;
 
-    data->state = BTN_STATE_IDLE;
-    data->releaseWasDrag = false;
+    DWORD flags, mouse_data;
+    if (!get_button_up(button, &flags, &mouse_data))
+        return false;
+
+    fill_mouse_input(input, flags, mouse_data);
+    return true;
+}
+
+/* Build a gated physical release without changing state. */
+static bool build_gated_release_locked(DebounceManager *manager, MouseButton button, INPUT *input)
+{
+    ButtonDebounceData *data = &manager->buttons[button];
+    if (!data->upGated)
+        return false;
 
     DWORD flags, mouse_data;
     if (!get_button_up(button, &flags, &mouse_data))
         return false;
 
-    memset(input, 0, sizeof(*input));
-    input->type = INPUT_MOUSE;
-    input->mi.dwFlags = flags;
-    input->mi.mouseData = mouse_data;
+    fill_mouse_input(input, flags, mouse_data);
     return true;
+}
+
+static void complete_pending_release_locked(DebounceManager *manager, MouseButton button)
+{
+    ButtonDebounceData *data = &manager->buttons[button];
+    data->state = BTN_STATE_IDLE;
+    data->releaseWasDrag = false;
+}
+
+static void complete_gated_release_locked(DebounceManager *manager, MouseButton button)
+{
+    ButtonDebounceData *data = &manager->buttons[button];
+    data->upGated = false;
+    data->replayInflight = false;
+    data->state = BTN_STATE_IDLE;
+    data->releaseWasDrag = false;
 }
 
 /* Injection worker. SendInput is only ever called here (or via the shutdown
@@ -177,7 +214,27 @@ static DWORD WINAPI debounce_injection_thread(LPVOID param)
                 inputs[i] = batch[i].input;
                 buttons[i] = batch[i].button;
             }
-            debounce_inject_events(manager, inputs, buttons, count);
+            bool ok = debounce_inject_events(manager, inputs, buttons, count);
+
+            /* The replay is on the wire now, so a physical up that was held
+               back may finally go out. A failed send means the target never
+               saw the replayed press, so a later up would be an orphan and
+               the field is cleared instead. */
+            EnterCriticalSection(&manager->cs);
+            for (int i = 0; i < count; i++)
+            {
+                if (batch[i].completes_replay)
+                {
+                    manager->buttons[batch[i].button].replayInflight = false;
+                    if (!ok)
+                    {
+                        manager->buttons[batch[i].button].upGated = false;
+                        manager->buttons[batch[i].button].state = BTN_STATE_IDLE;
+                        manager->buttons[batch[i].button].releaseWasDrag = false;
+                    }
+                }
+            }
+            LeaveCriticalSection(&manager->cs);
         }
     }
 
@@ -188,16 +245,17 @@ static DWORD WINAPI debounce_injection_thread(LPVOID param)
    elevated window, or SendInput simply fails), reset the affected buttons to
    IDLE. The OS never saw the events, so leaving a stale PRESSED or CONFIRMING
    state behind would make the software disagree with reality. */
-void debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count)
+bool debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count)
 {
     if (!manager || !inputs || count <= 0)
-        return;
+        return false;
 
     UINT sent = manager->send_input
         ? manager->send_input((UINT)count, (LPINPUT)inputs, sizeof(INPUT))
         : SendInput((UINT)count, (LPINPUT)inputs, sizeof(INPUT));
 
-    if (sent != (UINT)count)
+    bool ok = (sent == (UINT)count);
+    if (!ok)
     {
         EnterCriticalSection(&manager->cs);
         for (int i = 0; i < count; i++)
@@ -206,33 +264,96 @@ void debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const
             {
                 manager->buttons[buttons[i]].state = BTN_STATE_IDLE;
                 manager->buttons[buttons[i]].releaseWasDrag = false;
+                manager->buttons[buttons[i]].replayInflight = false;
+                manager->buttons[buttons[i]].upGated = false;
             }
         }
         LeaveCriticalSection(&manager->cs);
     }
+    return ok;
 }
 
-/* Queue injected events; one SendInput call per batch keeps their order. */
-static void debounce_enqueue_inputs(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count)
+/* Queue injected events; one SendInput call per batch keeps their order.
+   Callers hold manager->cs; this only takes inject_cs. */
+static bool debounce_enqueue_inputs(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count)
 {
-    if (!manager || count <= 0)
-        return;
+    if (!manager || !inputs || count < 0)
+        return false;
+    if (count == 0)
+        return true;
 
     /* The unit tests have no worker thread; they read the queue directly. */
     if (!manager->inject_thread && !MOUSEFIX_TESTING)
-        return;
+        return false;
 
+    /* Write the whole batch or none of it. A partial batch (an up without
+       its down, say) would leave the target in a state MouseFix cannot see;
+       dropping and counting is the honest failure. */
+    bool queued = false;
     EnterCriticalSection(&manager->inject_cs);
-    for (int i = 0; i < count && manager->inject_count < DEBOUNCE_INJECT_QUEUE_CAP; i++)
+    if (manager->inject_count + count <= DEBOUNCE_INJECT_QUEUE_CAP)
     {
-        manager->inject_queue[manager->inject_count].input = inputs[i];
-        manager->inject_queue[manager->inject_count].button = buttons ? buttons[i] : MOUSE_BUTTON_UNKNOWN;
-        manager->inject_count++;
+        int start = manager->inject_count;
+        for (int i = 0; i < count; i++)
+        {
+            manager->inject_queue[start + i].input = inputs[i];
+            manager->inject_queue[start + i].button = buttons ? buttons[i] : MOUSE_BUTTON_UNKNOWN;
+            manager->inject_queue[start + i].completes_replay = false;
+        }
+        manager->inject_count = start + count;
+
+        if (!manager->inject_event || SetEvent(manager->inject_event))
+        {
+            queued = true;
+        }
+        else
+        {
+            manager->inject_count = start;
+            manager->droppedBatches++;
+        }
+    }
+    else
+    {
+        manager->droppedBatches++;
     }
     LeaveCriticalSection(&manager->inject_cs);
+    return queued;
+}
 
-    if (manager->inject_event)
-        SetEvent(manager->inject_event);
+/* Queue a replay up+down atomically: both entries or neither. A half-written
+   batch (an up without its down, or the reverse) would leave the target with
+   a button it believes is stuck. Callers hold manager->cs. */
+static bool debounce_enqueue_replay(DebounceManager *manager, MouseButton button, const INPUT inputs[2])
+{
+    bool queued = false;
+    EnterCriticalSection(&manager->inject_cs);
+    if (manager->inject_count + 2 <= DEBOUNCE_INJECT_QUEUE_CAP)
+    {
+        int base = manager->inject_count;
+        manager->inject_queue[base].input = inputs[0];
+        manager->inject_queue[base].button = button;
+        manager->inject_queue[base].completes_replay = false;
+        manager->inject_queue[base + 1].input = inputs[1];
+        manager->inject_queue[base + 1].button = button;
+        manager->inject_queue[base + 1].completes_replay = true;
+        manager->inject_count = base + 2;
+
+        if (!manager->inject_event || SetEvent(manager->inject_event))
+        {
+            queued = true;
+        }
+        else
+        {
+            manager->inject_count = base;
+            manager->droppedBatches++;
+        }
+    }
+    else
+    {
+        manager->droppedBatches++;
+    }
+    LeaveCriticalSection(&manager->inject_cs);
+    return queued;
 }
 
 bool debounce_init(DebounceManager *manager)
@@ -242,6 +363,7 @@ bool debounce_init(DebounceManager *manager)
 
     memset(manager, 0, sizeof(DebounceManager));
     manager->send_input = SendInput;
+    manager->can_inject_to_target = input_target_allows_injection;
 
     /* Fresh-install default state: every button monitored, default thresholds,
        and drag protection on for the left button only. */
@@ -284,42 +406,78 @@ bool debounce_init(DebounceManager *manager)
     return true;
 }
 
+/* Stop the injection worker without touching the locks: the shutdown path
+   sends the final ups after this returns and needs the manager usable. */
+bool debounce_stop(DebounceManager *manager, DWORD timeout_ms)
+{
+    if (!manager || !manager->inject_thread)
+        return true;
+
+    InterlockedExchange(&manager->inject_stop, 1);
+    if (manager->inject_event)
+        SetEvent(manager->inject_event);
+
+    DWORD wait = WaitForSingleObject(manager->inject_thread, timeout_ms);
+    if (wait != WAIT_OBJECT_0)
+        return false;
+
+    CloseHandle(manager->inject_thread);
+    manager->inject_thread = NULL;
+    return true;
+}
+
+/* Release every mouse button once. An extra up for a button that is already
+   up produces no window message, so this is safe unconditionally, and it
+   guarantees no target is left thinking a button is held. */
+void debounce_flush_all_ups(DebounceManager *manager)
+{
+    if (!manager || !manager->cs_ready)
+        return;
+
+    INPUT inputs[MOUSE_BUTTON_COUNT];
+    MouseButton buttons[MOUSE_BUTTON_COUNT];
+    int count = 0;
+    for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+    {
+        DWORD flags, mouse_data;
+        if (get_button_up((MouseButton)i, &flags, &mouse_data))
+        {
+            fill_mouse_input(&inputs[count], flags, mouse_data);
+            buttons[count] = (MouseButton)i;
+            count++;
+        }
+    }
+    debounce_inject_events(manager, inputs, buttons, count);
+}
+
 void debounce_cleanup(DebounceManager *manager)
 {
     if (!manager)
         return;
 
-    bool thread_stopped = true;
-    if (manager->inject_thread)
-    {
-        InterlockedExchange(&manager->inject_stop, 1);
-        SetEvent(manager->inject_event);
-        if (WaitForSingleObject(manager->inject_thread, 2000) != WAIT_OBJECT_0)
-            thread_stopped = false;
-        CloseHandle(manager->inject_thread);
-        manager->inject_thread = NULL;
-    }
+    bool thread_stopped = debounce_stop(manager, 0);
+
+    /* If the worker did not stop, it may still be inside SendInput and will
+       touch the event and both critical sections when it returns. Keep every
+       resource alive; the process exit will reclaim them. */
+    if (!thread_stopped)
+        return;
+
     if (manager->inject_event)
     {
         CloseHandle(manager->inject_event);
         manager->inject_event = NULL;
     }
 
-    /* If the worker did not stop in time it may still be inside SendInput and
-       will touch these sections when it returns. Deleting them under it is a
-       use-after-free; leaving them in place (the process is exiting) is safe. */
-    if (thread_stopped)
+    if (manager->inject_cs_ready)
     {
-        if (manager->inject_cs_ready)
-        {
-            DeleteCriticalSection(&manager->inject_cs);
-            manager->inject_cs_ready = false;
-        }
-        if (manager->cs_ready)
-        {
-            DeleteCriticalSection(&manager->cs);
-            manager->cs_ready = false;
-        }
+        DeleteCriticalSection(&manager->inject_cs);
+        manager->inject_cs_ready = false;
+    }
+    if (manager->cs_ready)
+    {
+        DeleteCriticalSection(&manager->cs);
+        manager->cs_ready = false;
     }
 }
 
@@ -423,6 +581,7 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
                        replay it as release + press, so the target sees a
                        complete click and the drag ends in the same instant. */
                     data->state = BTN_STATE_PRESSED;
+                    data->replayInflight = true;
                     data->downTime = now;
                     data->downPoint.x = event->x;
                     data->downPoint.y = event->y;
@@ -454,6 +613,20 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
                 break;
 
             case BTN_STATE_PRESSED:
+                /* The replayed up+down is still on its way. A physical up
+                   that arrives first would reach the target before the replay
+                   and leave it with the button held; hold it back until the
+                   worker confirms the replay is sent. */
+                if (data->replayInflight || data->upGated)
+                {
+                    if (!data->upGated)
+                    {
+                        data->upGated = true;
+                        data->gatedUpTime = now;
+                    }
+                    should_block = true;
+                    break;
+                }
                 if (data->smartDragEnabled)
                 {
                     uint64_t holdTime = now - data->downTime;
@@ -462,7 +635,13 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
                     int64_t distSq = dx * dx + dy * dy;
 
                     bool movedPastThreshold = distSq > SMART_DRAG_DIST_THRESHOLD_SQ;
-                    if (timestamp_to_ms(holdTime) > SMART_DRAG_HOLD_THRESHOLD_MS || movedPastThreshold)
+                    bool drag_or_hold =
+                        timestamp_to_ms(holdTime) > SMART_DRAG_HOLD_THRESHOLD_MS || movedPastThreshold;
+                    bool can_hold_release =
+                        drag_or_hold &&
+                        manager->can_inject_to_target &&
+                        manager->can_inject_to_target(event->x, event->y);
+                    if (can_hold_release)
                     {
                         data->state = BTN_STATE_CONFIRMING;
                         data->confirmStartTime = now;
@@ -492,28 +671,33 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
         data->previousTime = now;
     }
 
-    LeaveCriticalSection(&manager->cs);
-
-    /* Queue the held-back release followed by the replayed press. The two go
-       in one SendInput batch so their order is guaranteed. */
+    /* Queue the held-back release followed by the replayed press while the
+       button lock is still held. The batch is ordered, and a full queue leaves
+       the original release pending instead of dropping both states. */
     if (replay_press)
     {
         DWORD up_flags, up_data, down_flags, down_data;
-        if (get_button_up(event->button, &up_flags, &up_data) &&
-            get_button_down(event->button, &down_flags, &down_data))
+        bool built = get_button_up(event->button, &up_flags, &up_data) &&
+                     get_button_down(event->button, &down_flags, &down_data);
+        bool queued = false;
+        if (built)
         {
-            INPUT inputs[2] = {0};
-            inputs[0].type = INPUT_MOUSE;
-            inputs[0].mi.dwFlags = up_flags;
-            inputs[0].mi.mouseData = up_data;
-            inputs[1].type = INPUT_MOUSE;
-            inputs[1].mi.dwFlags = down_flags;
-            inputs[1].mi.mouseData = down_data;
-            MouseButton buttons[2] = { event->button, event->button };
-            debounce_enqueue_inputs(manager, inputs, buttons, 2);
+            INPUT inputs[2];
+            fill_mouse_input(&inputs[0], up_flags, up_data);
+            fill_mouse_input(&inputs[1], down_flags, down_data);
+            queued = debounce_enqueue_replay(manager, event->button, inputs);
+        }
+
+        if (!queued)
+        {
+            ButtonDebounceData *data = &manager->buttons[event->button];
+            data->state = BTN_STATE_CONFIRMING;
+            data->releaseWasDrag = false;
+            data->replayInflight = false;
         }
     }
 
+    LeaveCriticalSection(&manager->cs);
     return should_block;
 }
 
@@ -524,6 +708,7 @@ void debounce_check_deferred_releases(DebounceManager *manager)
 
     INPUT inputs[MOUSE_BUTTON_COUNT] = {0};
     MouseButton buttons[MOUSE_BUTTON_COUNT];
+    uint8_t kinds[MOUSE_BUTTON_COUNT] = {0};
     int count = 0;
 
     EnterCriticalSection(&manager->cs);
@@ -535,25 +720,42 @@ void debounce_check_deferred_releases(DebounceManager *manager)
         if (data->state == BTN_STATE_CONFIRMING)
         {
             uint64_t elapsed_ms = timestamp_to_ms(now - data->confirmStartTime);
-            if (elapsed_ms >= SMART_DRAG_CONFIRM_TIMEOUT_MS)
+            if (elapsed_ms >= SMART_DRAG_CONFIRM_TIMEOUT_MS &&
+                build_pending_release_locked(manager, (MouseButton)i, &inputs[count]))
             {
-                DWORD flags, mouse_data;
-                data->state = BTN_STATE_IDLE;
-                data->releaseWasDrag = false;
-                if (get_button_up((MouseButton)i, &flags, &mouse_data))
-                {
-                    inputs[count].type = INPUT_MOUSE;
-                    inputs[count].mi.dwFlags = flags;
-                    inputs[count].mi.mouseData = mouse_data;
-                    buttons[count] = (MouseButton)i;
-                    count++;
-                }
+                buttons[count] = (MouseButton)i;
+                kinds[count] = 1;
+                count++;
+            }
+        }
+        else if (data->upGated &&
+                 (!data->replayInflight ||
+                  timestamp_to_ms(now - data->gatedUpTime) >= 1000))
+        {
+            /* A physical release was held behind the replay. Send it once the
+               replay is on the wire; if the worker never confirms (it hung),
+               the timeout keeps the button from staying stuck forever. */
+            if (build_gated_release_locked(manager, (MouseButton)i, &inputs[count]))
+            {
+                buttons[count] = (MouseButton)i;
+                kinds[count] = 2;
+                count++;
             }
         }
     }
-    LeaveCriticalSection(&manager->cs);
 
-    debounce_enqueue_inputs(manager, inputs, buttons, count);
+    bool queued = debounce_enqueue_inputs(manager, inputs, buttons, count);
+    if (queued)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (kinds[i] == 1)
+                complete_pending_release_locked(manager, buttons[i]);
+            else if (kinds[i] == 2)
+                complete_gated_release_locked(manager, buttons[i]);
+        }
+    }
+    LeaveCriticalSection(&manager->cs);
 }
 
 void debounce_set_threshold(DebounceManager *manager, MouseButton button, uint32_t threshold_ms, uint32_t min_threshold_ms, uint32_t max_threshold_ms)
@@ -606,6 +808,7 @@ void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool 
 
     INPUT release = {0};
     bool have_release = false;
+    bool gated = false;
 
     EnterCriticalSection(&manager->cs);
     manager->buttons[button].smartDragEnabled = enabled;
@@ -614,11 +817,23 @@ void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool 
        back: the physical up was swallowed, so send it or the OS keeps seeing
        the button as pressed. */
     if (!enabled)
-        have_release = take_pending_release_locked(manager, button, &release);
-    LeaveCriticalSection(&manager->cs);
+    {
+        have_release = build_pending_release_locked(manager, button, &release);
+        if (!have_release)
+        {
+            have_release = build_gated_release_locked(manager, button, &release);
+            gated = have_release;
+        }
 
-    if (have_release)
-        debounce_enqueue_inputs(manager, &release, &button, 1);
+        if (have_release && debounce_enqueue_inputs(manager, &release, &button, 1))
+        {
+            if (gated)
+                complete_gated_release_locked(manager, button);
+            else
+                complete_pending_release_locked(manager, button);
+        }
+    }
+    LeaveCriticalSection(&manager->cs);
 }
 
 DebounceButtonConfig debounce_get_button_config(DebounceManager *manager, MouseButton button)
@@ -642,6 +857,7 @@ void debounce_set_monitored(DebounceManager *manager, MouseButton button, bool m
 
     INPUT release = {0};
     bool have_release = false;
+    bool gated = false;
 
     EnterCriticalSection(&manager->cs);
     manager->buttons[button].isMonitored = monitored;
@@ -650,15 +866,31 @@ void debounce_set_monitored(DebounceManager *manager, MouseButton button, bool m
         /* Turning a button off must not strand a held-back release: the
            physical up was swallowed, so send it before dropping the state or
            the OS keeps seeing the button as pressed. */
-        have_release = take_pending_release_locked(manager, button, &release);
-        manager->buttons[button].state = BTN_STATE_IDLE;
-        manager->buttons[button].releaseWasDrag = false;
-        manager->buttons[button].wheelDirection = 0;
+        have_release = build_pending_release_locked(manager, button, &release);
+        if (!have_release)
+        {
+            have_release = build_gated_release_locked(manager, button, &release);
+            gated = have_release;
+        }
+
+        bool release_handled = !have_release ||
+                               debounce_enqueue_inputs(manager, &release, &button, 1);
+        if (release_handled)
+        {
+            ButtonDebounceData *data = &manager->buttons[button];
+            data->state = BTN_STATE_IDLE;
+            data->releaseWasDrag = false;
+            data->wheelDirection = 0;
+            data->replayInflight = false;
+            data->upGated = false;
+        }
+        else if (gated)
+        {
+            /* Keep the gated release and its replay state for the timer. */
+            manager->buttons[button].state = BTN_STATE_IDLE;
+        }
     }
     LeaveCriticalSection(&manager->cs);
-
-    if (have_release)
-        debounce_enqueue_inputs(manager, &release, &button, 1);
 }
 
 
@@ -671,7 +903,8 @@ bool debounce_has_pending_releases(DebounceManager *manager)
     bool pending = false;
     for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
     {
-        if (manager->buttons[i].state == BTN_STATE_CONFIRMING)
+        if (manager->buttons[i].state == BTN_STATE_CONFIRMING ||
+            manager->buttons[i].upGated)
         {
             pending = true;
             break;
@@ -679,32 +912,6 @@ bool debounce_has_pending_releases(DebounceManager *manager)
     }
     LeaveCriticalSection(&manager->cs);
     return pending;
-}
-
-/* Flush every held-back release synchronously. Called at shutdown, after the
-   hook is uninstalled, so calling SendInput here is safe (we are not in the
-   hook callback). */
-void debounce_flush_pending_releases(DebounceManager *manager)
-{
-    if (!manager || !manager->cs_ready)
-        return;
-
-    INPUT inputs[MOUSE_BUTTON_COUNT] = {0};
-    MouseButton buttons[MOUSE_BUTTON_COUNT];
-    int count = 0;
-
-    EnterCriticalSection(&manager->cs);
-    for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
-    {
-        if (take_pending_release_locked(manager, (MouseButton)i, &inputs[count]))
-        {
-            buttons[count] = (MouseButton)i;
-            count++;
-        }
-    }
-    LeaveCriticalSection(&manager->cs);
-
-    debounce_inject_events(manager, inputs, buttons, count);
 }
 
 uint32_t debounce_get_total_blocks(DebounceManager *manager)
@@ -773,18 +980,37 @@ void debounce_reset_statistics(DebounceManager *manager)
        state without sending it leaves the OS thinking the button is down. */
     INPUT releases[MOUSE_BUTTON_COUNT] = {0};
     MouseButton release_buttons[MOUSE_BUTTON_COUNT];
+    bool pending[MOUSE_BUTTON_COUNT] = {false};
     int release_count = 0;
 
     EnterCriticalSection(&manager->cs);
     for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
     {
-        if (take_pending_release_locked(manager, (MouseButton)i, &releases[release_count]))
+        if (build_pending_release_locked(manager, (MouseButton)i, &releases[release_count]))
         {
             release_buttons[release_count] = (MouseButton)i;
+            pending[i] = true;
             release_count++;
         }
+        else if (build_gated_release_locked(manager, (MouseButton)i, &releases[release_count]))
+        {
+            release_buttons[release_count] = (MouseButton)i;
+            pending[i] = true;
+            release_count++;
+        }
+    }
 
+    bool releases_queued = debounce_enqueue_inputs(manager, releases, release_buttons, release_count);
+
+    for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+    {
         manager->buttons[i].blocks = 0;
+
+        /* A release that could not be queued stays reachable by the timer.
+           Everything else can return to IDLE; BLOCKED still needs its up. */
+        if (pending[i] && !releases_queued)
+            continue;
+
         /* A press already blocked as bounce has not seen its up yet. Clearing
            BLOCKED here would let that up through as a release the target never
            saw a press for, so keep BLOCKED and let it swallow the up. */
@@ -792,8 +1018,8 @@ void debounce_reset_statistics(DebounceManager *manager)
             manager->buttons[i].state = BTN_STATE_IDLE;
         manager->buttons[i].releaseWasDrag = false;
         manager->buttons[i].wheelDirection = 0;
+        manager->buttons[i].replayInflight = false;
+        manager->buttons[i].upGated = false;
     }
     LeaveCriticalSection(&manager->cs);
-
-    debounce_enqueue_inputs(manager, releases, release_buttons, release_count);
 }

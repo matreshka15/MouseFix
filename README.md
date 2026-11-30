@@ -52,14 +52,14 @@ Requires Windows 10 or later, 64-bit (x64 or ARM64).
 | Startup | On by default; turn it off in `Settings > Apps > Startup` | Not registered; run `add_to_startup.ps1` once |
 | Best for | Installing once and forgetting about it | Reading the code, running your own build |
 
-Both columns come from the same codebase, and the Store build is compiled from this repository. Currently 1.0.9; see [CHANGELOG.md](CHANGELOG.md) for older changes.
+Both columns come from the same codebase, and the Store build is compiled from this repository. Currently 1.0.11; see [CHANGELOG.md](CHANGELOG.md) for older changes.
 
 <details>
 <summary>Build from source</summary>
 
 1. Open `MouseFix/MouseFix.sln` in Visual Studio 2022.
 2. Choose `Release` and build `x64`, `x86`, or `ARM64`. `build_release.bat` builds all three at once.
-3. Drop `add_to_startup.ps1` next to the exe and run it once.
+3. Drop `add_to_startup.ps1` next to the exe and run `.\add_to_startup.ps1` once. Undo it with `.\add_to_startup.ps1 -Remove`; the default is a Startup folder shortcut, and `-Method Registry` writes the current user's Run entry.
 
 Settings live in `HKCU\Software\MouseFix`.
 
@@ -77,7 +77,9 @@ There's also a legacy build: v1.0.4 on the [Releases](https://github.com/matresh
 
 Every mouse ages differently, so left, right, middle, X1, X2, and the wheel each get their own threshold, adjustable from 1 to 200 ms.
 
-Since 1.0.9, Smart Drag protection can be switched on or off per button. By default it's on for the left button only.
+Since 1.0.9, Smart Drag protection can be switched on or off per button. By default it's on for the left button only. If a gesture tool starts a program when a button is released, turn Smart Drag off for that button; the delayed release can keep the launched window from taking the foreground.
+
+When the foreground app runs as administrator, MouseFix lets the drag release through. Windows does not allow a normal-integrity process to inject input into a higher-integrity window, and holding that release would leave the button stuck. Click and wheel filtering still work.
 
 <img src="assets/presets-en.jpg" alt="MouseFix threshold presets" width="100%">
 
@@ -91,9 +93,11 @@ The source stays open regardless, and you're welcome to build it yourself.
 
 ## Privacy
 
-MouseFix doesn't connect to the network, write logs, or collect telemetry. Everything stays on your machine. Release builds leave the logging code out of the binary entirely.
+MouseFix collects no telemetry and stores no mouse events. Settings and the cumulative blocked count stay on your PC.
 
-It only reads which button you press, where the pointer is, and which way the wheel turns. It never records what you click or what you type.
+The app calls the Windows Store API when it starts and when it re-checks a purchase. That system API may use the network, but it does not carry mouse data. A browser or mail app opens only when you choose a Store, GitHub or email link.
+
+Release builds contain no logging code.
 
 ## License
 

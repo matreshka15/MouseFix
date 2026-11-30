@@ -1,0 +1,96 @@
+name: Windows build and package
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "assets/**"
+      - "tools/**"
+      - ".gitignore"
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "assets/**"
+      - "tools/**"
+      - ".gitignore"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Validate PowerShell entry points
+        shell: powershell
+        run: |
+          $files = @(
+            "add_to_startup.ps1",
+            "packaging\package.ps1",
+            "packaging\run-wack.ps1",
+            "packaging\verify.ps1",
+            "MouseFix\tests\smoke_test.ps1"
+          )
+          $failed = $false
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              Write-Error "Missing PowerShell file: $file"
+              $failed = $true
+              continue
+            }
+            $tokens = $null
+            $errors = $null
+            $resolved = (Resolve-Path -LiteralPath $file).Path
+            [System.Management.Automation.Language.Parser]::ParseFile($resolved, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error "${file}: $($_.Message)" }
+              $failed = $true
+            }
+          }
+          if ($failed) {
+            exit 1
+          }
+
+      - name: Unit tests
+        shell: cmd
+        run: |
+          call build_test.bat
+          if errorlevel 1 exit /b 1
+          MouseFix\tests\test_smart_drag_new.exe
+          if errorlevel 1 exit /b 1
+
+      - name: Build replay harness
+        shell: cmd
+        run: build_harness.bat
+
+      - name: Release builds
+        shell: cmd
+        run: build_release.bat
+
+      - name: Package MSIX
+        shell: powershell
+        run: .\packaging\package.ps1
+
+      - name: Verify packages
+        shell: powershell
+        run: .\packaging\verify.ps1
+
+      - name: Record package hash
+        shell: powershell
+        run: |
+          Get-ChildItem artifacts -Recurse -Filter *.msixbundle |
+            ForEach-Object { Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256 } |
+            Format-Table Algorithm, Hash, Path -AutoSize

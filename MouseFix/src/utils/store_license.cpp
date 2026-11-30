@@ -1,6 +1,7 @@
 #include "store_license.h"
 
-#include <thread>
+#include <windows.h>
+#include <appmodel.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Services.Store.h>
@@ -8,6 +9,16 @@
 using namespace winrt;
 using namespace winrt::Windows::Foundation;
 using namespace winrt::Windows::Services::Store;
+
+/* StoreContext::GetDefault can access-violate outside a packaged process, and
+   C++ exceptions cannot catch that. Source-only runs must stay on the UNKNOWN
+   fail-open path instead of entering the Store projection at all. */
+static bool has_package_identity()
+{
+    UINT32 length = 0;
+    LONG result = GetCurrentPackageFullName(&length, NULL);
+    return result == ERROR_INSUFFICIENT_BUFFER || result == ERROR_SUCCESS;
+}
 
 static StoreLicenseState query_impl(int *days_out)
 {
@@ -43,6 +54,9 @@ void store_license_query(StoreLicenseInfo *out)
 	out->state = STORE_LICENSE_UNKNOWN;
 	out->days_remaining = 0;
 
+	if (!has_package_identity())
+		return;
+
 	try
 	{
 		init_apartment(apartment_type::multi_threaded);
@@ -52,39 +66,5 @@ void store_license_query(StoreLicenseInfo *out)
 	{
 		out->state = STORE_LICENSE_UNKNOWN;
 		out->days_remaining = 0;
-	}
-}
-
-bool store_license_request_rate_and_review(void)
-{
-	try
-	{
-		init_apartment(apartment_type::multi_threaded);
-		StoreContext context = StoreContext::GetDefault();
-
-		/* RequestRateAndReviewAppAsync lives on IStoreContext4 (Store contract
-		   4.0, Windows 10 2004). On an older OS this call throws, so we catch
-		   it and the caller falls back to the review URL. Starting it here also
-		   proves the context is usable before we detach. */
-		auto operation = context.RequestRateAndReviewAppAsync();
-
-		/* The dialog stays up until the user answers; block a worker thread so
-		   our UI thread never freezes. */
-		std::thread([operation]() {
-			try
-			{
-				init_apartment(apartment_type::multi_threaded);
-				operation.get();
-			}
-			catch (...)
-			{
-			}
-		}).detach();
-
-		return true;
-	}
-	catch (...)
-	{
-		return false;
 	}
 }

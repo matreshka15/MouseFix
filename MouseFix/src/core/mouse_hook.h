@@ -5,6 +5,11 @@
 #include <stdint.h>
 #include "time_manager.h"
 
+/* Marks input MouseFix injected itself. The driver's synthetic input and
+   MouseFix's replay both arrive as LLMHF_INJECTED, so the tests need a tag
+   to tell a replay from the harness driving the state machine. */
+#define MOUSEFIX_INJECT_MAGIC ((ULONG_PTR)0x4D465849)
+
 // Mouse button types
 typedef enum
 {
@@ -28,6 +33,7 @@ typedef struct
 	long y;
 	bool is_injected;
 	int32_t data;
+	uintptr_t extra_info;
 } MouseEvent;
 
 // Mouse hook callback function type
