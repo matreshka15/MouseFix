@@ -2,6 +2,22 @@
 
 MouseFix ships through the Microsoft Store. This file records what changed in the source.
 
+## 1.0.12 — 2026-12-08
+
+- Stop the crash (0xC0000005) when the tray menu is opened: pin the process MTA so the short-lived Store query threads cannot tear it down.
+- A balloon notification no longer writes `uTimeout`, which shares storage with `uVersion`; the tray icon can be restored again after an Explorer restart.
+- Query the Store once at startup; after a FULL license, re-check only every 6 hours. UNKNOWN, TRIAL and EXPIRED still re-check on each menu open.
+- Close the license worker handle as soon as it exits, and let a query that never returns stop blocking new ones.
+- 68 test groups, 311 assertions, all passing.
+
+中文
+
+- 修复打开托盘菜单时的崩溃（0xC0000005）：把进程的 MTA 钉住，短命的许可证查询线程退出时不会再把它拆掉。
+- 气泡通知不再写 `uTimeout`（它和 `uVersion` 共用存储），资源管理器重启后托盘图标能正常恢复。
+- 商店许可证只在启动时查一次；已经是完整版就最多每 6 小时复查一次。未知、试用、试用过期仍会在每次打开菜单时复查。
+- 许可证线程退出后马上关掉句柄；查询卡死时不再永久挡住新的查询。
+- 68 组、311 项单测全部通过。
+
 ## 1.0.11 — 2026-11-30
 
 - Let drag releases pass through when the target runs at a higher integrity level, so an administrator window cannot be left holding the button.
