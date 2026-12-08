@@ -20,6 +20,14 @@ static notify_call g_notify_calls[16];
 static int g_notify_count = 0;
 static DWORD g_notify_fail_op = (DWORD)-1;
 
+static DWORD g_last_nim = 0;
+static BOOL WINAPI fake_shell_notify(DWORD msg, PNOTIFYICONDATAW d)
+{
+    (void)d;
+    g_last_nim = msg;
+    return TRUE;
+}
+
 static BOOL WINAPI stub_notify(DWORD op, PNOTIFYICONDATAW data)
 {
     (void)data;
@@ -1894,6 +1902,24 @@ int main(void)
     }
     debounce_reset_statistics(&manager);
     clear_queue(&manager);
+
+    TEST("Balloon keeps the v4 icon version");
+    {
+        TrayIconManager m;
+        memset(&m, 0, sizeof(m));
+        m.notify_data.cbSize = sizeof(NOTIFYICONDATA);
+        m.notify_data.uVersion = NOTIFYICON_VERSION_4;
+        m.notify_data.uFlags = NIF_ICON | NIF_TIP;
+        m.shell_notify_icon = fake_shell_notify;
+        m.added = true;
+        g_last_nim = 0;
+
+        tray_icon_show_balloon(&m, L"title", L"text", NIIF_INFO, 8000);
+
+        CHECK(m.notify_data.uVersion == NOTIFYICON_VERSION_4,
+              "balloon must not overwrite uVersion with the timeout");
+        CHECK(g_last_nim == NIM_MODIFY, "balloon sends NIM_MODIFY");
+    }
 
     /* Summary */
     printf("\n================================================\n");

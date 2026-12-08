@@ -130,7 +130,9 @@ bool tray_icon_show_balloon(TrayIconManager *manager, const wchar_t *title, cons
 	StringCchCopy(manager->notify_data.szInfoTitle, ARRAYSIZE(manager->notify_data.szInfoTitle), title);
 	StringCchCopy(manager->notify_data.szInfo, ARRAYSIZE(manager->notify_data.szInfo), text);
 	manager->notify_data.dwInfoFlags = info_flags;
-	manager->notify_data.uTimeout = timeout;
+	// uTimeout shares storage with uVersion; under NOTIFYICON_VERSION_4 the
+	// timeout is system-managed, so writing it here breaks NIM_SETVERSION.
+	(void)timeout;
 
 	bool result = false;
 	if (manager->added && manager->shell_notify_icon)
