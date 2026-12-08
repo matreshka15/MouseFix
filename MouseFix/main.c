@@ -66,6 +66,8 @@ typedef struct
 	StoreLicenseInfo license;
 	bool license_pending;
 	HANDLE license_thread;
+	int64_t license_last_query_ms;     // when the last query actually started
+	int64_t license_query_started_ms;  // start of the in-flight query, for the timeout
 	uint64_t cumulative_blocks;    // filtered clicks, survives "Reset Statistics"
 	uint64_t last_seen_blocks;     // debouncer total at the last sample
 	bool review_prompted;          // persisted, shown once ever
@@ -98,6 +100,8 @@ static AppState g_app = {0};
 #define REVIEW_URL L"ms-windows-store://review/?ProductId=9PD5WFXK17TT"
 #define SUPPORT_ISSUES_URL L"https://github.com/matreshka15/MouseFix/issues"
 #define SUPPORT_EMAIL_URL L"mailto:matreshka999@icloud.com?subject=MouseFix%20support"
+#define STORE_LICENSE_FULL_RECHECK_MS (6ull * 60ull * 60ull * 1000ull)
+#define LICENSE_QUERY_TIMEOUT_MS 15000
 
 // Function declarations
 static LRESULT CALLBACK WindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -1114,6 +1118,11 @@ static void RequestLicenseQuery(void)
 	if (g_app.license_pending)
 		return;
 
+	int64_t now = (int64_t)GetTickCount64();
+	if (!store_license_should_query(g_app.license.state, now,
+									g_app.license_last_query_ms, STORE_LICENSE_FULL_RECHECK_MS))
+		return;
+
 	// Reuse the slot only after the previous worker has actually exited.
 	if (g_app.license_thread)
 	{
@@ -1125,6 +1134,8 @@ static void RequestLicenseQuery(void)
 	}
 
 	g_app.license_pending = true;
+	g_app.license_last_query_ms = now;
+	g_app.license_query_started_ms = now;
 	HANDLE worker = CreateThread(NULL, 0, LicenseQueryThread, NULL, 0, NULL);
 	if (worker)
 	{

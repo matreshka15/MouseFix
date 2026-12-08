@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* Store license state. The app fails OPEN: anything it cannot determine
    cleanly runs as the full version, so a user is never locked out by a
@@ -37,6 +38,18 @@ static inline StoreLicenseState store_license_resolve(bool query_ok, bool is_act
 	if (!query_ok)
 		return STORE_LICENSE_UNKNOWN;
 	return store_license_map(is_active, is_trial);
+}
+
+/* A FULL license is good until something revokes it, so re-check it rarely.
+   UNKNOWN/TRIAL/EXPIRED can change at any moment (a purchase, a trial end),
+   so always ask again. */
+static inline bool store_license_should_query(StoreLicenseState state,
+                                              int64_t now_ms, int64_t last_query_ms,
+                                              int64_t recheck_ms)
+{
+	if (state != STORE_LICENSE_FULL)
+		return true;
+	return (now_ms - last_query_ms) >= recheck_ms;
 }
 
 /* Only this transition means a user bought while the app was already open. */

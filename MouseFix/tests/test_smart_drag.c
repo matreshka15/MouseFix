@@ -1921,6 +1921,21 @@ int main(void)
         CHECK(g_last_nim == NIM_MODIFY, "balloon sends NIM_MODIFY");
     }
 
+    TEST("License query is throttled once FULL");
+    {
+        const int64_t H = 6 * 60 * 60 * 1000;
+        CHECK(store_license_should_query(STORE_LICENSE_FULL, 1000, 0, H) == false,
+              "FULL does not re-query within the interval");
+        CHECK(store_license_should_query(STORE_LICENSE_FULL, H + 1, 0, H) == true,
+              "FULL re-queries after the interval");
+        CHECK(store_license_should_query(STORE_LICENSE_UNKNOWN, 1, 0, H) == true,
+              "UNKNOWN always queries");
+        CHECK(store_license_should_query(STORE_LICENSE_TRIAL, 1, 0, H) == true,
+              "TRIAL always queries");
+        CHECK(store_license_should_query(STORE_LICENSE_EXPIRED, 1, 0, H) == true,
+              "EXPIRED always queries");
+    }
+
     /* Summary */
     printf("\n================================================\n");
     printf("Result: %d/%d checks passed in %d tests", pass_count, check_count, test_count);
