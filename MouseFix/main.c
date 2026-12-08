@@ -911,6 +911,12 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			g_app.license.days_remaining = (int)lParam;
 			g_app.license_pending = false;
 
+			if (g_app.license_thread && WaitForSingleObject(g_app.license_thread, 0) == WAIT_OBJECT_0)
+			{
+				CloseHandle(g_app.license_thread);
+				g_app.license_thread = NULL;
+			}
+
 			if (g_app.license.state == STORE_LICENSE_EXPIRED)
 			{
 				if (!g_app.trial_expired_notified)
@@ -1116,7 +1122,12 @@ static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 static void RequestLicenseQuery(void)
 {
 	if (g_app.license_pending)
-		return;
+	{
+		int64_t pending_now = (int64_t)GetTickCount64();
+		if (pending_now - g_app.license_query_started_ms < LICENSE_QUERY_TIMEOUT_MS)
+			return;                 /* a live query is in flight */
+		g_app.license_pending = false;  /* stale: let a new attempt start */
+	}
 
 	int64_t now = (int64_t)GetTickCount64();
 	if (!store_license_should_query(g_app.license.state, now,
