@@ -317,6 +317,11 @@ int main(void)
         memset(batch, 0, sizeof(batch));
         batch[0].button = MOUSE_BUTTON_LEFT;
         batch[0].kind = DEBOUNCE_INJECT_PENDING_RELEASE;
+        batch[0].release_serial = manager.buttons[MOUSE_BUTTON_LEFT].releaseSerial;
+        CHECK(manager.inject_count >= 1 &&
+              manager.inject_queue[manager.inject_count - 1].release_serial ==
+                  manager.buttons[MOUSE_BUTTON_LEFT].releaseSerial,
+              "Queued release carries the current gate generation");
         debounce_complete_injection(&manager, batch, 1, true);
     }
     CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
@@ -2096,6 +2101,10 @@ int main(void)
             memset(batch, 0, sizeof(batch));
             batch[0].button = MOUSE_BUTTON_LEFT;
             batch[0].kind = DEBOUNCE_INJECT_PENDING_RELEASE;
+            batch[0].release_serial = m.buttons[MOUSE_BUTTON_LEFT].releaseSerial;
+            CHECK(m.inject_queue[0].release_serial ==
+                      m.buttons[MOUSE_BUTTON_LEFT].releaseSerial,
+                  "queued entry is stamped with the gate generation");
             debounce_complete_injection(&m, batch, 1, true);
         }
         CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
@@ -2138,6 +2147,8 @@ int main(void)
         memset(batch, 0, sizeof(batch));
         batch[0].button = MOUSE_BUTTON_LEFT;
         batch[0].kind = DEBOUNCE_INJECT_PENDING_RELEASE;
+        batch[0].release_serial = m.buttons[MOUSE_BUTTON_LEFT].releaseSerial;
+        CHECK(m.inject_queue[0].release_serial == 1, "first release is generation 1");
         debounce_complete_injection(&m, batch, 1, true);
         CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "worker confirmation ends the release");
         CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "queued flag cleared");
@@ -2162,6 +2173,86 @@ int main(void)
         CHECK(m.inject_count == 3, "release then replay up+down are queued in order");
         CHECK(m.inject_queue[0].kind == DEBOUNCE_INJECT_PENDING_RELEASE, "release first");
         CHECK(m.inject_queue[2].kind == DEBOUNCE_INJECT_REPLAY_END, "replay last");
+
+        /* The worker confirms the release first. A press already owns the
+           state, so the gate is cleared but PRESSED and the replay must be
+           left alone (the spec's "only reset when still CONFIRMING" crux). */
+        DebounceInjectEntry release[1];
+        memset(release, 0, sizeof(release));
+        release[0] = m.inject_queue[0];
+        debounce_complete_injection(&m, release, 1, true);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED,
+              "a new press keeps PRESSED after the release confirmation");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].replayInflight,
+              "the replay stays in flight");
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "the gate is cleared");
+
+        /* Completing the replay batch only ends the replay. */
+        DebounceInjectEntry replay[2];
+        memset(replay, 0, sizeof(replay));
+        replay[0] = m.inject_queue[1];
+        replay[1] = m.inject_queue[2];
+        debounce_complete_injection(&m, replay, 2, true);
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].replayInflight,
+              "replay completion clears the in-flight flag");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED,
+              "the held press still owns the button");
+        debounce_cleanup(&m);
+    }
+
+    TEST("A stale release confirmation cannot clear a newer gate");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "generation init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 9000000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 9000000 - 151000;
+        debounce_check_deferred_releases(&m);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "first gate queued");
+        CHECK(m.inject_count == 1, "first release queued");
+        DebounceInjectEntry stale;
+        memset(&stale, 0, sizeof(stale));
+        stale = m.inject_queue[0];
+        CHECK(stale.kind == DEBOUNCE_INJECT_PENDING_RELEASE, "first entry is a release");
+        CHECK(stale.release_serial == 1, "first gate is generation 1");
+
+        /* The worker took the first release; its SendInput is still out when
+           a forced reset (recovery after session unlock) cancels the gate. */
+        clear_queue(&m);
+        debounce_recover_from_lost_input(&m);
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued,
+              "recovery cancels the first gate");
+
+        /* A new confirm window queues its own release while that SendInput is
+           still outstanding. The cancel and the new queue both advance the
+           generation, so the stale entry can no longer match. */
+        m.test_time_us += 200000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = m.test_time_us - 151000;
+        debounce_check_deferred_releases(&m);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "second gate queued");
+        CHECK(m.inject_count >= 1 &&
+              m.inject_queue[m.inject_count - 1].release_serial ==
+                  m.buttons[MOUSE_BUTTON_LEFT].releaseSerial &&
+              m.buttons[MOUSE_BUTTON_LEFT].releaseSerial != stale.release_serial,
+              "the new gate has a newer generation");
+
+        debounce_complete_injection(&m, &stale, 1, true);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued,
+              "the stale confirmation leaves the new gate held");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+              "the stale confirmation leaves the state CONFIRMING");
+
+        DebounceInjectEntry current;
+        memset(&current, 0, sizeof(current));
+        current = m.inject_queue[m.inject_count - 1];
+        debounce_complete_injection(&m, &current, 1, true);
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued,
+              "the current confirmation clears the new gate");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "the current confirmation ends the new confirm");
         debounce_cleanup(&m);
     }
 

@@ -71,7 +71,12 @@ typedef struct
        overtake it. */
     bool releaseQueued;
     uint64_t releaseQueuedTime;
-    uint8_t _padding[5];
+    /* Generation of the gate above, stamped on the queued entry. A forced
+       reset bumps it so a confirmation for an aborted gate cannot clear a
+       newer one (or reset its state) when the stalled SendInput finally
+       completes. */
+    uint32_t releaseSerial;
+    uint8_t _padding[1];
 } __declspec(align(64)) ButtonDebounceData;
 
 /* Cap on pending injected events. Only a drag release plus a replayed press
@@ -100,8 +105,12 @@ typedef struct
     INPUT input;
     MouseButton button;
     /* DEBOUNCE_INJECT_REPLAY_END on the replayed press: sending this entry
-       ends the replay. */
+       ends the replay. DEBOUNCE_INJECT_PENDING_RELEASE marks the held-back
+       release whose confirmation clears the release gate. */
     DebounceInjectKind kind;
+    /* Generation of the gate this entry confirms; meaningful for
+       DEBOUNCE_INJECT_PENDING_RELEASE and 0 for every other kind. */
+    uint32_t release_serial;
 } DebounceInjectEntry;
 
 /* One button's settings, read under the manager lock. The UI and the

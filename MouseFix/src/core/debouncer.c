@@ -178,9 +178,13 @@ static void complete_gated_release_locked(DebounceManager *manager, MouseButton 
     data->replayInflight = false;
     data->state = BTN_STATE_IDLE;
     data->releaseWasDrag = false;
-    /* The gated up is out, so no queued release for this button may keep the
-       gate (and the confirm timer) alive. */
-    data->releaseQueued = false;
+    if (data->releaseQueued)
+    {
+        /* The gated up already releases the button, so this gate is spent:
+           cancel it and invalidate any in-flight confirmation for it. */
+        data->releaseQueued = false;
+        data->releaseSerial++;
+    }
 }
 
 /* Injection worker. SendInput is only ever called here (or via the shutdown
@@ -285,14 +289,25 @@ void debounce_complete_injection(DebounceManager *manager, const DebounceInjectE
 
         if (batch[i].kind == DEBOUNCE_INJECT_PENDING_RELEASE)
         {
-            /* The queued release is on the wire (or failed; the compensation
-               for a failed one is added separately). Either way the gate is
-               spent, so clear it even when a new press owns the state now. */
-            button->releaseQueued = false;
-            if (button->state == BTN_STATE_CONFIRMING)
+            /* A forced reset (recovery, config change, watchdog) bumps the
+               generation, so a confirmation for an aborted gate must be a
+               no-op: it neither clears the newer gate nor resets the state
+               the newer confirm window owns. */
+            if (button->releaseQueued &&
+                batch[i].release_serial == button->releaseSerial)
             {
-                button->state = BTN_STATE_IDLE;
-                button->releaseWasDrag = false;
+                /* The queued release is on the wire (or failed; the
+                   compensation for a failed one is added separately). The
+                   gate is spent, but only a button still holding its confirm
+                   window returns to IDLE: a press that arrived meanwhile has
+                   already moved the state to PRESSED and the replay gate owns
+                   it now. */
+                button->releaseQueued = false;
+                if (button->state == BTN_STATE_CONFIRMING)
+                {
+                    button->state = BTN_STATE_IDLE;
+                    button->releaseWasDrag = false;
+                }
             }
             continue;
         }
@@ -313,10 +328,12 @@ void debounce_complete_injection(DebounceManager *manager, const DebounceInjectE
 
 /* Queue injected events; one SendInput call per batch keeps their order.
    `kinds` (may be NULL for all NORMAL) labels each entry so the worker's
-   completion knows which entries end a replay or confirm a held release.
+   completion knows which entries end a replay or confirm a held release;
+   `serials` (may be NULL for all 0) stamps the release generation on
+   PENDING_RELEASE entries.
    Callers hold manager->cs; this only takes inject_cs. */
 static bool debounce_enqueue_inputs(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons,
-                                    int count, const DebounceInjectKind *kinds)
+                                    int count, const DebounceInjectKind *kinds, const uint32_t *serials)
 {
     if (!manager || !inputs || count < 0)
         return false;
@@ -341,6 +358,8 @@ static bool debounce_enqueue_inputs(DebounceManager *manager, const INPUT *input
             manager->inject_queue[start + i].button = buttons ? buttons[i] : MOUSE_BUTTON_UNKNOWN;
             manager->inject_queue[start + i].kind =
                 kinds ? kinds[i] : DEBOUNCE_INJECT_NORMAL;
+            manager->inject_queue[start + i].release_serial =
+                serials ? serials[i] : 0;
         }
         manager->inject_count = start + count;
 
@@ -375,9 +394,11 @@ static bool debounce_enqueue_replay(DebounceManager *manager, MouseButton button
         manager->inject_queue[base].input = inputs[0];
         manager->inject_queue[base].button = button;
         manager->inject_queue[base].kind = DEBOUNCE_INJECT_NORMAL;
+        manager->inject_queue[base].release_serial = 0;
         manager->inject_queue[base + 1].input = inputs[1];
         manager->inject_queue[base + 1].button = button;
         manager->inject_queue[base + 1].kind = DEBOUNCE_INJECT_REPLAY_END;
+        manager->inject_queue[base + 1].release_serial = 0;
         manager->inject_count = base + 2;
 
         if (!manager->inject_event || SetEvent(manager->inject_event))
@@ -493,11 +514,18 @@ void debounce_flush_all_ups(DebounceManager *manager)
     debounce_inject_events(manager, inputs, buttons, count);
 
     /* The flush just released every button directly, so no queued release is
-       owed to the target any more. Clearing the gate keeps the timer from
-       watching a release whose up was already sent. */
+       owed to the target any more. Cancel every gate and invalidate the
+       in-flight confirmations so a late completion cannot touch a newer
+       one. */
     EnterCriticalSection(&manager->cs);
     for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
-        manager->buttons[i].releaseQueued = false;
+    {
+        if (manager->buttons[i].releaseQueued)
+        {
+            manager->buttons[i].releaseQueued = false;
+            manager->buttons[i].releaseSerial++;
+        }
+    }
     LeaveCriticalSection(&manager->cs);
 }
 
@@ -770,6 +798,7 @@ void debounce_check_deferred_releases(DebounceManager *manager)
     INPUT inputs[MOUSE_BUTTON_COUNT] = {0};
     MouseButton buttons[MOUSE_BUTTON_COUNT];
     DebounceInjectKind kinds[MOUSE_BUTTON_COUNT];
+    uint32_t serials[MOUSE_BUTTON_COUNT] = {0};
     uint8_t actions[MOUSE_BUTTON_COUNT] = {0};
     int count = 0;
 
@@ -810,6 +839,7 @@ void debounce_check_deferred_releases(DebounceManager *manager)
                    the target ahead of the release. */
                 buttons[count] = (MouseButton)i;
                 kinds[count] = DEBOUNCE_INJECT_PENDING_RELEASE;
+                serials[count] = data->releaseSerial + 1;
                 actions[count] = DEFERRED_ACTION_QUEUE_RELEASE;
                 count++;
             }
@@ -831,7 +861,7 @@ void debounce_check_deferred_releases(DebounceManager *manager)
         }
     }
 
-    bool queued = debounce_enqueue_inputs(manager, inputs, buttons, count, kinds);
+    bool queued = debounce_enqueue_inputs(manager, inputs, buttons, count, kinds, serials);
     if (queued)
     {
         for (int i = 0; i < count; i++)
@@ -840,12 +870,17 @@ void debounce_check_deferred_releases(DebounceManager *manager)
             if (actions[i] == DEFERRED_ACTION_QUEUE_RELEASE)
             {
                 /* Queued exactly once per confirm window: while the flag is
-                   set the timer skips the button. */
+                   set the timer skips the button. The generation stamped on
+                   the entry is the one its confirmation must present. */
                 data->releaseQueued = true;
                 data->releaseQueuedTime = now;
+                data->releaseSerial = serials[i];
             }
             else if (actions[i] == DEFERRED_ACTION_WATCHDOG)
             {
+                /* Cancel the gate the watchdog gave up on: a late
+                   confirmation for it must not touch a newer one. */
+                data->releaseSerial++;
                 data->releaseQueued = false;
                 data->state = BTN_STATE_IDLE;
                 data->releaseWasDrag = false;
@@ -892,20 +927,26 @@ void debounce_recover_from_lost_input(DebounceManager *manager)
         }
 
         /* A queued release loses its gate: the recovery up below covers it,
-           and an extra up for an already-up button produces no message. */
+           and an extra up for an already-up button produces no message. Bump
+           the generation so its in-flight confirmation cannot clear a newer
+           gate later. */
         data->state = BTN_STATE_IDLE;
         data->releaseWasDrag = false;
         data->wheelDirection = 0;
         data->replayInflight = false;
         data->upGated = false;
-        data->releaseQueued = false;
+        if (data->releaseQueued)
+        {
+            data->releaseQueued = false;
+            data->releaseSerial++;
+        }
     }
 
     /* Queue the batch while the button lock is held. enqueue_inputs writes
        all entries or none, so a full queue cannot split the recovery. The
        state is reset already, above: a button the state machine can no
        longer see released must not stay held even if the queue refused it. */
-    debounce_enqueue_inputs(manager, inputs, buttons, count, NULL);
+    debounce_enqueue_inputs(manager, inputs, buttons, count, NULL, NULL);
     LeaveCriticalSection(&manager->cs);
 }
 
@@ -978,7 +1019,7 @@ void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool 
             gated = have_release;
         }
 
-        if (have_release && debounce_enqueue_inputs(manager, &release, &button, 1, NULL))
+        if (have_release && debounce_enqueue_inputs(manager, &release, &button, 1, NULL, NULL))
         {
             if (gated)
                 complete_gated_release_locked(manager, button);
@@ -989,9 +1030,11 @@ void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool 
         {
             /* The release is already queued, so there is nothing to send and
                the confirm timer must not queue it a second time: drop the
-               gate and end the confirm window. */
+               gate, end the confirm window, and make the in-flight
+               confirmation stale. */
             ButtonDebounceData *data = &manager->buttons[button];
             data->releaseQueued = false;
+            data->releaseSerial++;
             if (data->state == BTN_STATE_CONFIRMING)
             {
                 data->state = BTN_STATE_IDLE;
@@ -1032,8 +1075,8 @@ void debounce_set_monitored(DebounceManager *manager, MouseButton button, bool m
         /* Turning a button off must not strand a held-back release: the
            physical up was swallowed, so send it before dropping the state or
            the OS keeps seeing the button as pressed. A release that is
-           already queued needs no duplicate: clearing the gate below lets
-           the worker's confirmation finish it. */
+           already queued needs no duplicate; the gate is cancelled below and
+           its in-flight confirmation is invalidated. */
         if (!manager->buttons[button].releaseQueued)
             have_release = build_pending_release_locked(manager, button, &release);
         if (!have_release)
@@ -1043,7 +1086,7 @@ void debounce_set_monitored(DebounceManager *manager, MouseButton button, bool m
         }
 
         bool release_handled = !have_release ||
-                               debounce_enqueue_inputs(manager, &release, &button, 1, NULL);
+                               debounce_enqueue_inputs(manager, &release, &button, 1, NULL, NULL);
         if (release_handled)
         {
             ButtonDebounceData *data = &manager->buttons[button];
@@ -1052,7 +1095,13 @@ void debounce_set_monitored(DebounceManager *manager, MouseButton button, bool m
             data->wheelDirection = 0;
             data->replayInflight = false;
             data->upGated = false;
-            data->releaseQueued = false;
+            if (data->releaseQueued)
+            {
+                /* Cancelled without a new send: make a late completion for
+                   this gate stale. */
+                data->releaseQueued = false;
+                data->releaseSerial++;
+            }
         }
         else if (gated)
         {
@@ -1199,7 +1248,7 @@ void debounce_reset_statistics(DebounceManager *manager)
         }
     }
 
-    bool releases_queued = debounce_enqueue_inputs(manager, releases, release_buttons, release_count, NULL);
+    bool releases_queued = debounce_enqueue_inputs(manager, releases, release_buttons, release_count, NULL, NULL);
 
     for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
     {
@@ -1219,7 +1268,13 @@ void debounce_reset_statistics(DebounceManager *manager)
         manager->buttons[i].wheelDirection = 0;
         manager->buttons[i].replayInflight = false;
         manager->buttons[i].upGated = false;
-        manager->buttons[i].releaseQueued = false;
+        if (manager->buttons[i].releaseQueued)
+        {
+            /* Cancelled without a new send: make a late completion for this
+               gate stale. */
+            manager->buttons[i].releaseQueued = false;
+            manager->buttons[i].releaseSerial++;
+        }
     }
     LeaveCriticalSection(&manager->cs);
 }
