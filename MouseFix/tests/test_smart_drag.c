@@ -304,11 +304,23 @@ int main(void)
     manager.use_test_time = true;
     manager.test_time_us = 1000000;
 
-    /* Past the 150ms window: should release */
+    /* Past the 150ms window: the release is queued, but the button stays
+       CONFIRMING until the injector worker confirms the up is on the wire. */
     manager.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
     manager.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 1000000 - 151000; /* 151ms ago in us */
     debounce_check_deferred_releases(&manager);
-    CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "Released after 150ms window");
+    CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+          "Still CONFIRMING while the release is queued");
+    CHECK(manager.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "Release marked queued");
+    {
+        DebounceInjectEntry batch[1];
+        memset(batch, 0, sizeof(batch));
+        batch[0].button = MOUSE_BUTTON_LEFT;
+        batch[0].kind = DEBOUNCE_INJECT_PENDING_RELEASE;
+        debounce_complete_injection(&manager, batch, 1, true);
+    }
+    CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+          "Released after the worker confirms");
 
     /* Inside the 150ms window: should hold */
     manager.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
@@ -1194,18 +1206,25 @@ int main(void)
         manager.buttons[MOUSE_BUTTON_MIDDLE].confirmStartTime = now;
 
         debounce_check_deferred_releases(&manager);
-        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
-              "Expired left released");
-        CHECK(manager.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE,
-              "Expired right released");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING &&
+              manager.buttons[MOUSE_BUTTON_LEFT].releaseQueued,
+              "Expired left release queued, still CONFIRMING");
+        CHECK(manager.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_CONFIRMING &&
+              manager.buttons[MOUSE_BUTTON_RIGHT].releaseQueued,
+              "Expired right release queued, still CONFIRMING");
         CHECK(manager.buttons[MOUSE_BUTTON_MIDDLE].state == BTN_STATE_CONFIRMING,
               "Unexpired middle still held");
+        CHECK(!manager.buttons[MOUSE_BUTTON_MIDDLE].releaseQueued,
+              "Unexpired middle has no queued release");
         CHECK(manager.inject_count == 2, "Two releases queued");
         if (manager.inject_count == 2)
         {
             CHECK(manager.inject_queue[0].input.mi.dwFlags == MOUSEEVENTF_LEFTUP &&
                   manager.inject_queue[1].input.mi.dwFlags == MOUSEEVENTF_RIGHTUP,
                   "LEFTUP then RIGHTUP");
+            CHECK(manager.inject_queue[0].kind == DEBOUNCE_INJECT_PENDING_RELEASE &&
+                  manager.inject_queue[1].kind == DEBOUNCE_INJECT_PENDING_RELEASE,
+                  "both entries are pending-release confirmations");
         }
     }
 
@@ -1511,8 +1530,9 @@ int main(void)
         clear_queue(&manager);
         debounce_check_deferred_releases(&manager);
         CHECK(manager.inject_count == 1, "release retried after room appears");
-        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
-              "release completes after retry");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING &&
+              manager.buttons[MOUSE_BUTTON_LEFT].releaseQueued,
+              "retried release waits for the worker to confirm it");
     }
     clear_queue(&manager);
     debounce_reset_statistics(&manager);
@@ -1534,8 +1554,9 @@ int main(void)
         clear_queue(&manager);
         debounce_check_deferred_releases(&manager);
         CHECK(manager.inject_count == 1, "release queued on the next timer");
-        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
-              "release completes after retry");
+        CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING &&
+              manager.buttons[MOUSE_BUTTON_LEFT].releaseQueued,
+              "release stays gated until the worker confirms it");
     }
     clear_queue(&manager);
     debounce_reset_statistics(&manager);
@@ -1614,10 +1635,12 @@ int main(void)
         m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
         m.buttons[MOUSE_BUTTON_LEFT].replayInflight = true;
         m.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued = true;
         debounce_recover_from_lost_input(&m);
         CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "left reset to IDLE");
         CHECK(m.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE, "right reset to IDLE");
         CHECK(!m.buttons[MOUSE_BUTTON_LEFT].replayInflight, "inflight flag cleared");
+        CHECK(!m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued, "queued release gate cleared");
         CHECK(m.inject_count >= 2, "one UP queued per held button");
         CHECK(m.inject_count <= MOUSE_BUTTON_COUNT, "no UP for idle buttons");
         debounce_cleanup(&m);
@@ -2065,10 +2088,19 @@ int main(void)
         CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING, "149ms stays held");
         m.test_time_us += 2000;
         debounce_check_deferred_releases(&m);
-        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "151ms is released");
-        /* Task 8 changes this assertion: after gating, the state stays at
-           CONFIRMING + releaseQueued until the worker confirms it back to
-           IDLE; update this case with Task 8's instructions when it lands. */
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+              "151ms queues the release and stays CONFIRMING");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "release marked queued");
+        {
+            DebounceInjectEntry batch[1];
+            memset(batch, 0, sizeof(batch));
+            batch[0].button = MOUSE_BUTTON_LEFT;
+            batch[0].kind = DEBOUNCE_INJECT_PENDING_RELEASE;
+            debounce_complete_injection(&m, batch, 1, true);
+        }
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "worker confirmation returns the button to IDLE");
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "gate cleared by the confirmation");
         debounce_cleanup(&m);
     }
 
@@ -2083,6 +2115,135 @@ int main(void)
         batch[0].kind = DEBOUNCE_INJECT_REPLAY_END;
         debounce_complete_injection(&m, batch, 1, true);
         CHECK(!m.buttons[MOUSE_BUTTON_LEFT].replayInflight, "replay inflight cleared");
+        debounce_cleanup(&m);
+    }
+
+    TEST("Held release waits for the injector before returning to IDLE");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "gated release init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 5000000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 5000000 - 151000;
+        debounce_check_deferred_releases(&m);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+              "state stays CONFIRMING while the release is queued");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "release marked queued");
+        CHECK(m.inject_count == 1, "exactly one release queued");
+        debounce_check_deferred_releases(&m);
+        CHECK(m.inject_count == 1, "a second timer tick does not enqueue again");
+        DebounceInjectEntry batch[1];
+        memset(batch, 0, sizeof(batch));
+        batch[0].button = MOUSE_BUTTON_LEFT;
+        batch[0].kind = DEBOUNCE_INJECT_PENDING_RELEASE;
+        debounce_complete_injection(&m, batch, 1, true);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "worker confirmation ends the release");
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "queued flag cleared");
+        debounce_cleanup(&m);
+    }
+
+    TEST("A press during a queued release is replayed after it");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "ordered replay init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 6000000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 6000000 - 151000;
+        debounce_check_deferred_releases(&m);     /* queued: 1 item, release */
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.is_down = true;
+        down.timestamp = m.test_time_us + 100000;
+        CHECK(debounce_process_event(&m, &down), "the press is held, not passed through");
+        CHECK(m.inject_count == 3, "release then replay up+down are queued in order");
+        CHECK(m.inject_queue[0].kind == DEBOUNCE_INJECT_PENDING_RELEASE, "release first");
+        CHECK(m.inject_queue[2].kind == DEBOUNCE_INJECT_REPLAY_END, "replay last");
+        debounce_cleanup(&m);
+    }
+
+    TEST("Unconfirmed release trips the confirmation watchdog");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "watchdog init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 8000000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].releaseQueued = true;
+        m.buttons[MOUSE_BUTTON_LEFT].releaseQueuedTime = 8000000 - 900000; /* 900ms ago */
+        debounce_check_deferred_releases(&m);
+        CHECK(m.inject_count == 0, "nothing re-sent before the watchdog window");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "gate still held");
+
+        m.test_time_us += 200000; /* 1.1s after the release was queued */
+        debounce_check_deferred_releases(&m);
+        CHECK(m.inject_count == 1, "a replacement up is queued");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "watchdog ends the stalled confirm");
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "watchdog clears the gate");
+        debounce_cleanup(&m);
+    }
+
+    TEST("Forced resets clear the queued-release gate");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "gate cleanup init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 7000000;
+
+        /* Reset Statistics: the release is already queued, so no duplicate. */
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].releaseQueued = true;
+        m.buttons[MOUSE_BUTTON_LEFT].releaseQueuedTime = m.test_time_us;
+        debounce_reset_statistics(&m);
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "reset statistics clears the gate");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "reset statistics ends the confirm");
+        CHECK(m.inject_count == 0, "reset statistics queues no duplicate release");
+
+        /* Disabling a button: same. */
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].releaseQueued = true;
+        debounce_set_monitored(&m, MOUSE_BUTTON_LEFT, false);
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "disable clears the gate");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "disable ends the confirm");
+        CHECK(m.inject_count == 0, "disable queues no duplicate release");
+        debounce_set_monitored(&m, MOUSE_BUTTON_LEFT, true);
+
+        /* Turning Smart Drag off: same. */
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].releaseQueued = true;
+        debounce_set_smart_drag(&m, MOUSE_BUTTON_LEFT, false);
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued,
+              "smart drag disable clears the gate");
+        CHECK(m.inject_count == 0, "smart drag disable queues no duplicate release");
+        m.test_time_us += 1000000;
+        debounce_check_deferred_releases(&m); /* must not re-queue a second up */
+        CHECK(m.inject_count == 0, "cleared gate is not re-queued by the timer");
+        debounce_set_smart_drag(&m, MOUSE_BUTTON_LEFT, true);
+
+        /* Shutdown flush: the direct ups cover the queued release. */
+        m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued = true;
+        m.send_input = stub_send_capture;
+        captured_count = 0;
+        debounce_flush_all_ups(&m);
+        CHECK(captured_count == 5, "shutdown flush still sends one up per button");
+        CHECK(!m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued, "shutdown flush clears the gate");
+        m.send_input = NULL;
+
+        /* Lost-input recovery: the recovery batch covers the queued release. */
+        m.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued = true;
+        debounce_recover_from_lost_input(&m);
+        CHECK(!m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued &&
+              m.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE,
+              "lost-input recovery clears the gate and the state");
         debounce_cleanup(&m);
     }
 

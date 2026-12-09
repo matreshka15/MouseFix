@@ -64,6 +64,13 @@ typedef struct
     bool replayInflight;
     uint64_t gatedUpTime;
     bool upGated;
+    /* The confirm timer queued this button's held-back release and the
+       injector worker has not confirmed it yet. The button stays in
+       CONFIRMING (or PRESSED, if a new press arrives) until the worker
+       reports the release was sent, so a replay queued meanwhile cannot
+       overtake it. */
+    bool releaseQueued;
+    uint64_t releaseQueuedTime;
     uint8_t _padding[5];
 } __declspec(align(64)) ButtonDebounceData;
 
@@ -71,12 +78,19 @@ typedef struct
    can be in flight at once; the rest of the room is slack. */
 #define DEBOUNCE_INJECT_QUEUE_CAP 16
 
-/* What completing an injected entry means for the button. Task 8 adds the
-   release gate values; today only the replay's final press is special. */
+/* How long a queued held-back release may wait for the injector worker to
+   confirm it before the confirm timer re-sends the up and gives up on the
+   gate. Only a hung SendInput can hit this; the normal wait is a few ms. */
+#define DEBOUNCE_RELEASE_CONFIRM_TIMEOUT_MS 1000
+
+/* What completing an injected entry means for the button. The replay's final
+   press ends the replay; a held-back release confirmation clears the release
+   gate. */
 typedef enum
 {
     DEBOUNCE_INJECT_NORMAL = 0,
-    DEBOUNCE_INJECT_REPLAY_END
+    DEBOUNCE_INJECT_REPLAY_END,
+    DEBOUNCE_INJECT_PENDING_RELEASE
 } DebounceInjectKind;
 
 /* One queued injected event plus the button it belongs to, so a failed
@@ -165,6 +179,7 @@ bool debounce_has_pending_releases(DebounceManager *manager);
 bool debounce_any_button_active(DebounceManager *manager);
 bool debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count);
 /* Finish one injected batch: the worker and the unit tests share this so both
-   apply the same replay-inflight and failure-reset rules. Takes the lock. */
+   apply the same replay-inflight, queued-release-gate and failure-reset
+   rules. Takes the lock. */
 void debounce_complete_injection(DebounceManager *manager, const DebounceInjectEntry *batch, int count, bool ok);
 uint64_t debounce_get_timestamp(DebounceManager *manager);
