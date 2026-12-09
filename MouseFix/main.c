@@ -1148,7 +1148,14 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		// chance to release a held button, and there is no time to wait on the
 		// license thread or a stuck injector.
 		if (wParam)
+		{
 			ShutdownAppInternal(true);
+			// Tear the window down too: the license thread is deliberately not
+			// joined, and its post must never reach a handler that touches the
+			// critical sections already deleted above. WM_DESTROY is a no-op
+			// via the shut_down guard and posts WM_QUIT, ending wWinMain's loop.
+			DestroyWindow(hWnd);
+		}
 		return 0;
 
 	case WM_WTSSESSION_CHANGE:
