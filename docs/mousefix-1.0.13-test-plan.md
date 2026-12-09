@@ -10,13 +10,17 @@ build_test.bat
 MouseFix\tests\test_smart_drag_new.exe
 ```
 
-Expected in a normal Windows account: `Result: 488/488 checks passed in 89
+Expected in a normal Windows account: `Result: 499/499 checks passed in 89
 tests`, exit code 0.
 
 Restricted environments (sandboxed CI, locked-down kiosk) that cannot write
 `HKCU` skip the 6 registry fixtures instead of failing. In this sandbox the
 observed line is `Result: 475/475 checks passed in 89 tests`, with 6
 `SKIP: ... (access denied)` lines and exit code 0.
+
+The 499 is 475 observed checks plus the 24 checks that only run when `HKCU` is
+writable: 18 checks inside the 6 registry-fixture bodies and the 6
+`REGISTRY_FIXTURE_OK` macro `CHECK` executions.
 
 The 89 groups cover, among others:
 

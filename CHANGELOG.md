@@ -13,7 +13,7 @@ MouseFix ships through the Microsoft Store. This file records what changed in th
 - Ask for a review only while the app is idle; the dialog no longer appears in the middle of a drag or while a menu is open.
 - Starting a new instance while the old one exits no longer races, so a restart is reliable.
 - Engineering: the build is /W4 /WX on every configuration, Debug builds are in the test matrix, the version string is derived from a single macro, and x86 is out of the default release build (64-bit x64 and ARM64 only).
-- 89 test groups, 488 assertions, all passing. Restricted accounts skip 6 registry fixtures instead of failing.
+- 89 test groups, 499 assertions, all passing. Restricted accounts skip 6 registry fixtures instead of failing.
 
 中文
 
@@ -26,7 +26,7 @@ MouseFix ships through the Microsoft Store. This file records what changed in th
 - 评价弹窗只在空闲时出现，拖拽中途或菜单打开时不再弹出。
 - 新实例在旧实例退出时启动不再有竞态，重启是可靠的。
 - 工程改动：所有配置启用 /W4 /WX，Debug 构建纳入测试矩阵，版本号由同一个宏派生，x86 移出默认发布构建（只保留 64 位 x64 和 ARM64）。
-- 89 组、488 项单测全部通过；受限账户会跳过 6 个注册表夹具，而不是报错。
+- 89 组、499 项单测全部通过；受限账户会跳过 6 个注册表夹具，而不是报错。
 
 ## 1.0.12 — 2026-12-08
 
