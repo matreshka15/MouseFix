@@ -52,20 +52,22 @@ Requires Windows 10 or later, 64-bit (x64 or ARM64).
 | Startup | On by default; turn it off in `Settings > Apps > Startup` | Not registered; run `add_to_startup.ps1` once |
 | Best for | Installing once and forgetting about it | Reading the code, running your own build |
 
-Both columns come from the same codebase, and the Store build is compiled from this repository. Currently 1.0.11; see [CHANGELOG.md](CHANGELOG.md) for older changes.
+Both columns come from the same codebase, and the Store build is compiled from this repository. Currently 1.0.13; see [CHANGELOG.md](CHANGELOG.md) for older changes.
 
 <details>
 <summary>Build from source</summary>
 
 1. Open `MouseFix/MouseFix.sln` in Visual Studio 2022.
-2. Choose `Release` and build `x64`, `x86`, or `ARM64`. `build_release.bat` builds all three at once.
-3. Drop `add_to_startup.ps1` next to the exe and run `.\add_to_startup.ps1` once. Undo it with `.\add_to_startup.ps1 -Remove`; the default is a Startup folder shortcut, and `-Method Registry` writes the current user's Run entry.
+2. Build `Release` for `x64` or `ARM64`. MouseFix is 64-bit only, so there is no x86 release; `build_release.bat x64 ARM64` builds both architectures.
+3. Put `add_to_startup.ps1` next to the exe and run it once:
+   `powershell -ExecutionPolicy Bypass -File .\add_to_startup.ps1 -Path .\MouseFix-x64.exe`
+   Undo it with `.\add_to_startup.ps1 -Remove`; the default is a Startup folder shortcut, and `-Method Registry` writes the current user's Run entry.
 
 Settings live in `HKCU\Software\MouseFix`.
 
 </details>
 
-There's also a legacy build: v1.0.4 on the [Releases](https://github.com/matreshka15/MouseFix/releases) page, a standalone exe you download and run.
+There's also a legacy build: v1.0.4 on the [Releases](https://github.com/matreshka15/MouseFix/releases/tag/v1.0.4) page ([x64](https://github.com/matreshka15/MouseFix/releases/download/v1.0.4/MouseFix-x64.exe), [x86](https://github.com/matreshka15/MouseFix/releases/download/v1.0.4/MouseFix-x86.exe)), standalone exes you download and run.
 
 ## Thresholds and presets
 
@@ -85,6 +87,20 @@ When the foreground app runs as administrator, MouseFix lets the drag release th
 
 Start with one of the three presets. If the double-clicks stop, you're done. Raise the value and filtering gets stricter, though a deliberate fast double-click may get swallowed. Lower it and clicks stay snappy, but some chatter slips through. Fine-tune from there if you need to.
 
+## Troubleshooting
+
+**How do I quit MouseFix?** Right-click the tray icon and choose Exit. The process exits within a second, even if a Store license query never returns.
+
+**One button still misbehaves, or I want to test without MouseFix.** Open the tray menu and choose "Disable All" to stop filtering, or turn drag protection off per button in the same menu. Both are remembered.
+
+**The double-clicks came back.** Security software can block the low-level mouse hook. Check whether MouseFix was quarantined or silently blocked, allow it, and start it again; MouseFix does not fight for the hook.
+
+**The foreground window runs as administrator.** A normal-integrity process cannot inject input into a higher-integrity window, so MouseFix passes the drag release through there. Click and wheel filtering still work.
+
+**Where are the logs?** Release builds contain no logging code. Debug builds report through the debugger output; read it with DebugView or Visual Studio.
+
+**How do I update or uninstall?** The Store version updates through the Store: Settings > Apps > Installed apps > MouseFix > Uninstall. The portable build is updated by replacing the exe; to uninstall, delete the exe, delete `HKCU\Software\MouseFix`, and run `add_to_startup.ps1 -Remove`.
+
 ## Supporting MouseFix
 
 If MouseFix got you a few more years out of your mouse, a copy from the Store is the simplest way to say thanks ❤️
@@ -95,12 +111,12 @@ The source stays open regardless, and you're welcome to build it yourself.
 
 MouseFix collects no telemetry and stores no mouse events. Settings and the cumulative blocked count stay on your PC.
 
-The app calls the Windows Store API when it starts and when it re-checks a purchase. That system API may use the network, but it does not carry mouse data. A browser or mail app opens only when you choose a Store, GitHub or email link.
+The app reads the Windows Store license once when it starts; there are no runtime re-checks. Buying in the Store does not take effect while MouseFix is running, so restart it to resume filtering. That system API may use the network, but it does not carry mouse data. A browser or mail app opens only when you choose a Store, GitHub or email link.
 
 Release builds contain no logging code.
 
 ## License
 
-MIT License. Originally by [marvinlehmann](https://github.com/marvinlehmann), now maintained by me, [matreshka15](https://github.com/matreshka15).
+MIT License. Originally by [marvinlehmann](https://github.com/marvinlehmann); now maintained by Hank Li ([matreshka15](https://github.com/matreshka15)).
 
 If something misbehaves, open an [issue](https://github.com/matreshka15/MouseFix/issues). The mouse model, Windows version and threshold you used make it reproducible.

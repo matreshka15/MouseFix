@@ -6,7 +6,7 @@
    version resource cannot drift from the About menu. */
 #define APP_VERSION_MAJOR 1
 #define APP_VERSION_MINOR 0
-#define APP_VERSION_PATCH 12
+#define APP_VERSION_PATCH 13
 
 /* APP_VERSION_STRING is derived from the numbers above so a version bump is a
    one-line edit. Two steps because # stringifies before its argument expands;
