@@ -31,8 +31,14 @@ jobs:
     timeout-minutes: 15
 
     steps:
+      # Pinned to the v7 tag commit (v7.0.1) so an upstream retag cannot change
+      # the code this workflow runs. Update the SHA and the comment together.
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Version consistency
+        shell: powershell
+        run: python tools/check_versions.py
 
       - name: Validate PowerShell entry points
         shell: powershell
@@ -64,12 +70,23 @@ jobs:
             exit 1
           }
 
+      - name: Debug build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          if not defined VSPATH (
+            echo Visual Studio 2022 with the C++ tools was not found.
+            exit /b 1
+          )
+          call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          if errorlevel 1 exit /b 1
+          msbuild MouseFix\MouseFix.sln /p:Configuration=Debug /p:Platform=x64 /v:minimal
+          if errorlevel 1 exit /b 1
+
       - name: Unit tests
         shell: cmd
         run: |
-          call build_test.bat
-          if errorlevel 1 exit /b 1
-          MouseFix\tests\test_smart_drag_new.exe
+          call MouseFix\tests\run_tests.bat
           if errorlevel 1 exit /b 1
 
       - name: Build replay harness
@@ -91,6 +108,30 @@ jobs:
       - name: Record package hash
         shell: powershell
         run: |
-          Get-ChildItem artifacts -Recurse -Filter *.msixbundle |
-            ForEach-Object { Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256 } |
-            Format-Table Algorithm, Hash, Path -AutoSize
+          $bundles = @(Get-ChildItem -Path artifacts -Recurse -Filter *.msixbundle -File)
+          if ($bundles.Count -ne 1) {
+            Write-Error "Expected exactly one .msixbundle in artifacts, found $($bundles.Count)."
+            exit 1
+          }
+          $bundle = $bundles[0]
+          $hash = (Get-FileHash -LiteralPath $bundle.FullName -Algorithm SHA256).Hash
+          $shaLine = "$hash  $($bundle.Name)"
+          $sha256Path = "$($bundle.FullName).sha256"
+          Set-Content -LiteralPath $sha256Path -Value $shaLine -Encoding ascii
+          Write-Host $shaLine
+          if ($env:GITHUB_STEP_SUMMARY) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "### Package SHA256"
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```'
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $shaLine
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```'
+          }
+
+      # Pinned to the v7 tag commit (v7.0.2). Only the checksum is uploaded;
+      # the unsigned package itself is not a distributable artifact.
+      - name: Upload package hash
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: package-sha256
+          path: artifacts/**/*.sha256
+          if-no-files-found: error
+          retention-days: 14

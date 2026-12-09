@@ -3,6 +3,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* QPC ticks to microseconds without overflowing on a long uptime. At 10 MHz,
+   ticks * 1e6 overflows around day 10; splitting off the seconds keeps it safe. */
+static inline uint64_t time_manager_ticks_to_us(uint64_t ticks, uint64_t frequency)
+{
+    if (frequency == 0)
+        return 0;
+    return (ticks / frequency) * 1000000ULL + (ticks % frequency) * 1000000ULL / frequency;
+}
+
 // Time manager for high-precision timing
 typedef struct
 {

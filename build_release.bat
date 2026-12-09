@@ -15,7 +15,7 @@ if errorlevel 1 exit /b 1
 cd /d "%~dp0MouseFix"
 
 set "PLATFORMS=%~1"
-if "%PLATFORMS%"=="" set "PLATFORMS=x64 x86 ARM64"
+if "%PLATFORMS%"=="" set "PLATFORMS=x64 ARM64"
 
 for %%P in (%PLATFORMS%) do (
     echo === %%P ===

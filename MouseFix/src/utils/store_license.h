@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* Store license state. The app fails OPEN: anything it cannot determine
    cleanly runs as the full version, so a user is never locked out by a
@@ -39,10 +40,14 @@ static inline StoreLicenseState store_license_resolve(bool query_ok, bool is_act
 	return store_license_map(is_active, is_trial);
 }
 
-/* Only this transition means a user bought while the app was already open. */
-static inline bool store_license_purchase_completed(StoreLicenseState previous, StoreLicenseState current)
+/* The Store license is read once at startup. If the single query has not
+   answered within the timeout, the app stops waiting for it: the state stays
+   UNKNOWN (fail-open full) and a late result may still replace it. */
+static inline bool store_license_startup_query_expired(uint64_t now_ms,
+                                                       uint64_t started_ms,
+                                                       uint64_t timeout_ms)
 {
-	return previous == STORE_LICENSE_EXPIRED && current == STORE_LICENSE_FULL;
+	return (now_ms - started_ms) >= timeout_ms;
 }
 
 #ifdef __cplusplus
@@ -52,6 +57,11 @@ extern "C" {
 /* Query the Store license. Blocks until the async call returns, so call it
    from a worker thread. Never fails hard: any error yields UNKNOWN. */
 void store_license_query(StoreLicenseInfo *out);
+
+/* True when the process runs with an MSIX package identity (installed from the
+   Store). Source, portable and sideloaded-unpackaged runs have none, so copy
+   that promises a StartupTask ("it starts with Windows") must not be used. */
+bool store_license_has_package_identity(void);
 
 #ifdef __cplusplus
 }

@@ -41,6 +41,7 @@ typedef enum
     LOC_TOOLTIP,
     LOC_FIRST_RUN_TITLE,
     LOC_FIRST_RUN_TEXT,
+    LOC_FIRST_RUN_TEXT_PORTABLE,
     LOC_BTN_LEFT,
     LOC_BTN_RIGHT,
     LOC_BTN_MIDDLE,
@@ -62,13 +63,17 @@ typedef enum
     LOC_REVIEW_TEXT,
     LOC_REVIEW_RATE,
     LOC_REVIEW_LATER,
-    LOC_PURCHASE_CONFIRMED_TITLE,
-    LOC_PURCHASE_CONFIRMED_TEXT,
     LOC_SETTINGS_SAVE_FAILED,
     LOC_SETTINGS_READ_FAILED_TITLE,
     LOC_SETTINGS_READ_FAILED_TEXT,
+    LOC_TRIAL_RESTART_HINT,
     LOC_COUNT
 } LocId;
 
 const wchar_t *loc_str(LocId id);
 const wchar_t *loc_button_name(int button);
+
+/* Test hook: 0 = English, 1 = Simplified Chinese, -1 = auto-detect again.
+   Production code never calls this; menu strings follow the Windows UI
+   language. */
+void loc_set_language(int language);

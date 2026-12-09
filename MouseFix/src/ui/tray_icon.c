@@ -120,7 +120,7 @@ bool tray_icon_set_tooltip(TrayIconManager *manager, const wchar_t *tooltip)
 }
 
 // Show balloon notification
-bool tray_icon_show_balloon(TrayIconManager *manager, const wchar_t *title, const wchar_t *text, DWORD info_flags, UINT timeout)
+bool tray_icon_show_balloon(TrayIconManager *manager, const wchar_t *title, const wchar_t *text, DWORD info_flags)
 {
 	if (!manager || !title || !text)
 		return false;
@@ -130,7 +130,8 @@ bool tray_icon_show_balloon(TrayIconManager *manager, const wchar_t *title, cons
 	StringCchCopy(manager->notify_data.szInfoTitle, ARRAYSIZE(manager->notify_data.szInfoTitle), title);
 	StringCchCopy(manager->notify_data.szInfo, ARRAYSIZE(manager->notify_data.szInfo), text);
 	manager->notify_data.dwInfoFlags = info_flags;
-	manager->notify_data.uTimeout = timeout;
+	// uTimeout shares storage with uVersion; under NOTIFYICON_VERSION_4 the
+	// timeout is system-managed, so it must never be written here.
 
 	bool result = false;
 	if (manager->added && manager->shell_notify_icon)

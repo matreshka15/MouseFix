@@ -1,5 +1,6 @@
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "Winmm.lib")
+#pragma comment(lib, "Wtsapi32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #define STRICT
 #define _CRT_SECURE_NO_WARNINGS
@@ -7,6 +8,7 @@
 #include <Windowsx.h>
 #include <Commctrl.h>
 #include <shellapi.h>
+#include <wtsapi32.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <wchar.h>
@@ -70,8 +72,22 @@ typedef struct
 	uint64_t last_seen_blocks;     // debouncer total at the last sample
 	bool review_prompted;          // persisted, shown once ever
 	bool review_shown_this_run;    // guard against a double prompt in one run
+	// Reaching the block threshold only marks the prompt as owed; the retry
+	// timer shows it once the user is idle, never from the hook callback.
+	bool review_due;
+	int modal_depth;               // open menus/dialogs: the prompt waits
 	bool trial_expired_notified;   // persisted, one balloon only
+	bool trial_expired_pending;    // balloon still owed; retried once the tray is up
 	bool settings_read_failed;     // warn once the tray is available
+
+	// Unlock/resume notifications: a release can be lost while the session
+	// is locked or the machine is suspended, so the held-button state has
+	// to be recovered when the desktop comes back.
+	bool session_notification;
+
+	// Teardown runs from WM_ENDSESSION, WM_DESTROY and the wWinMain error
+	// path; only the first caller does the work.
+	bool shut_down;
 } AppState;
 
 typedef enum
@@ -81,10 +97,27 @@ typedef enum
 	SETTINGS_LOAD_ERROR
 } SettingsLoadStatus;
 
+// What the single-instance hand-off did. A launch that catches an exiting copy
+// must be able to fall through to normal startup, so the result distinguishes
+// "the old copy is still running" from "the old process ended and this one now
+// owns the mutex".
+typedef enum
+{
+	INSTANCE_ACTIVATED, // the old copy got the "already running" balloon
+	INSTANCE_ACQUIRED,  // the old copy exited; g_app.mutex is ours now
+	INSTANCE_FAILED     // the mutex could not be created for another reason
+} InstanceResult;
+
 static AppState g_app = {0};
 
 // Constants
 #define MUTEX_GUID L"{05B95384-625D-491A-A326-94758957C021}"
+/* A second launch retries this long for a copy that is on its way out: the old
+   process keeps the mutex until the very end of wWinMain even though it
+   destroys its window earlier, and a normal exit can spend up to a second on
+   the license thread plus up to two more on a stuck injector. */
+#define INSTANCE_RETRY_ATTEMPTS 12
+#define INSTANCE_RETRY_DELAY_MS 250
 #define INPUT_BOX_CLASS_NAME L"InputBoxClass"
 #define INPUT_BOX_PROMPT_BUFFER_SIZE 128
 #define INPUT_BOX_INPUT_BUFFER_SIZE 32
@@ -98,6 +131,7 @@ static AppState g_app = {0};
 #define REVIEW_URL L"ms-windows-store://review/?ProductId=9PD5WFXK17TT"
 #define SUPPORT_ISSUES_URL L"https://github.com/matreshka15/MouseFix/issues"
 #define SUPPORT_EMAIL_URL L"mailto:matreshka999@icloud.com?subject=MouseFix%20support"
+#define LICENSE_STARTUP_QUERY_TIMEOUT_MS 15000
 
 // Function declarations
 static LRESULT CALLBACK WindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -105,6 +139,8 @@ static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_
 static bool RegisterInvisibleClass(const HINSTANCE hInstance);
 static bool InitializeApp(void);
 static void ShutdownApp(void);
+static void ShutdownAppInternal(bool ending_session);
+static InstanceResult ActivateExistingInstance(void);
 static void ShowContextMenu(const HWND hWnd, const int x, const int y);
 static void OpenStorePage(void);
 static void OpenExternalUrl(LPCWSTR url);
@@ -118,6 +154,7 @@ static void SetButtonThreshold(MouseButton button, int threshold_ms);
 static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial_value, int min_value, int max_value);
 static void MaybeShowFirstRunHint(void);
 static void MaybeShowSettingsReadError(void);
+static void MaybeShowTrialExpiredHint(void);
 static void EnsureTrayIcon(bool restore);
 static bool SaveSettings(void);
 static void SaveSettingsFromUi(void);
@@ -249,6 +286,17 @@ static bool InitializeApp(void)
 	// Query the Store license on a worker thread; it posts back when done.
 	RequestLicenseQuery();
 
+	// Ask for unlock/resume notifications. A release that lands on the
+	// secure desktop or is dropped across a suspend never reaches the hook,
+	// so the button state is recovered when the desktop comes back. Losing
+	// the registration only loses that recovery, never the app.
+	g_app.session_notification =
+		WTSRegisterSessionNotification(g_app.hWnd, NOTIFY_FOR_THIS_SESSION) != 0;
+#ifndef NDEBUG
+	if (!g_app.session_notification)
+		LOG_ERROR(&g_app.logger, "Failed to register session notifications");
+#endif
+
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "Application initialized successfully");
 #endif
@@ -259,7 +307,9 @@ static bool InitializeApp(void)
 }
 
 // Show the first-run hint once the icon is really in the tray, then save the
-// settings key so it is not shown again.
+// settings key so it is not shown again. Only an MSIX run gets the "starts with
+// Windows" copy: a source/portable run has no StartupTask and must be told
+// about the startup folder instead.
 static void MaybeShowFirstRunHint(void)
 {
 	if (!g_app.first_run_hint_pending || !g_app.tray_icon.added)
@@ -267,8 +317,10 @@ static void MaybeShowFirstRunHint(void)
 
 	tray_icon_show_balloon(&g_app.tray_icon,
 						   loc_str(LOC_FIRST_RUN_TITLE),
-						   loc_str(LOC_FIRST_RUN_TEXT),
-						   NIIF_INFO, 8000);
+						   loc_str(store_license_has_package_identity()
+									   ? LOC_FIRST_RUN_TEXT
+									   : LOC_FIRST_RUN_TEXT_PORTABLE),
+						   NIIF_INFO);
 	SaveSettings();
 	g_app.first_run_hint_pending = false;
 }
@@ -281,8 +333,25 @@ static void MaybeShowSettingsReadError(void)
 	tray_icon_show_balloon(&g_app.tray_icon,
 						   loc_str(LOC_SETTINGS_READ_FAILED_TITLE),
 						   loc_str(LOC_SETTINGS_READ_FAILED_TEXT),
-						   NIIF_WARNING, 8000);
+						   NIIF_WARNING);
 	g_app.settings_read_failed = false;
+}
+
+// The tray may not be ready when the license answers (logon, Explorer restart).
+// Retry from EnsureTrayIcon and only persist "notified" once the balloon really
+// showed, so a swallowed balloon is not lost forever.
+static void MaybeShowTrialExpiredHint(void)
+{
+	if (!g_app.trial_expired_pending || !g_app.tray_icon.added)
+		return;
+	if (!tray_icon_show_balloon(&g_app.tray_icon,
+								loc_str(LOC_TRIAL_EXPIRED_TITLE),
+								loc_str(LOC_TRIAL_EXPIRED_TEXT),
+								NIIF_WARNING))
+		return;                       /* tray not ready: keep pending */
+	g_app.trial_expired_pending = false;
+	g_app.trial_expired_notified = true;
+	SaveSettings();
 }
 
 // The tray can be unavailable during logon and after Explorer restarts. One
@@ -301,6 +370,7 @@ static void EnsureTrayIcon(bool restore)
 			MaybeShowSettingsReadError();
 		else
 			MaybeShowFirstRunHint();
+		MaybeShowTrialExpiredHint();
 		return;
 	}
 
@@ -311,18 +381,61 @@ static void EnsureTrayIcon(bool restore)
 	SetTimer(g_app.hWnd, 2, 2000, NULL);
 }
 
-// Shutdown application
-static void ShutdownApp(void)
+// Tear the app down. The session-end path (WM_ENDSESSION) must not wait on
+// the license thread: the session is ending and Windows kills the process as
+// soon as the handler returns, so the wait would only delay the logoff. Every
+// other step is shared; the guard makes the WM_ENDSESSION, WM_DESTROY and
+// wWinMain error paths tear down exactly once.
+static void ShutdownAppInternal(bool ending_session)
 {
+	if (g_app.shut_down)
+		return;
+	g_app.shut_down = true;
+
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "Shutting down application...");
 #endif
 
-	// A Store query can still be inside WinRT after the window is gone. Let it
-	// finish before tearing down the process.
-	if (g_app.license_thread)
+	// Stop the deferred-release timer, the tray retry timer, the startup
+	// license timeout and the deferred review retry
+	KillTimer(g_app.hWnd, 1);
+	g_app.release_timer_active = false;
+	KillTimer(g_app.hWnd, 2);
+	KillTimer(g_app.hWnd, 3);
+	KillTimer(g_app.hWnd, 4);
+	g_app.review_due = false;
+
+	// The window still exists here, so drop the session notification before
+	// the tray icon and the hook go.
+	if (g_app.session_notification && g_app.hWnd)
 	{
-		DWORD wait = WaitForSingleObject(g_app.license_thread, 5000);
+		WTSUnRegisterSessionNotification(g_app.hWnd);
+		g_app.session_notification = false;
+	}
+
+	// Take the tray icon and the hook down before anything that can block. A
+	// license query still inside WinRT must not keep the hook installed while
+	// the process is on its way out.
+	tray_icon_remove(&g_app.tray_icon);
+	mouse_hook_uninstall(&g_app.mouse_hook);
+
+	// Persist the cumulative block count and any review/trial flags. The hook
+	// is already gone, so no event can add to the count after this sample.
+	// Only on a fully-initialized run: a failed setup must not clobber saved
+	// settings.
+	if (g_app.initialized)
+		SaveSettings();
+
+	// Release the popup menu, if one was built
+	context_menu_destroy(&g_app.context_menu);
+
+	// A Store query can still be inside WinRT after the window is gone. Give
+	// it a short grace period only: waiting the full query budget made Exit
+	// look hung. A query that misses the deadline keeps its handle and the
+	// process exit reclaims it. A logoff skips the wait entirely.
+	if (!ending_session && g_app.license_thread)
+	{
+		DWORD wait = WaitForSingleObject(g_app.license_thread, 1000);
 		if (wait == WAIT_OBJECT_0)
 		{
 			CloseHandle(g_app.license_thread);
@@ -330,31 +443,21 @@ static void ShutdownApp(void)
 		}
 	}
 
-	// Stop the deferred-release timer, the tray retry timer and the review re-check
-	KillTimer(g_app.hWnd, 1);
-	g_app.release_timer_active = false;
-	KillTimer(g_app.hWnd, 2);
-
-	// Persist the cumulative block count and any review/trial flags. Only on a
-	// fully-initialized run: a failed setup must not clobber saved settings.
-	if (g_app.initialized)
-		SaveSettings();
-
-	// Release the popup menu, if one was built
-	context_menu_destroy(&g_app.context_menu);
-
-	// Remove tray icon
-	tray_icon_remove(&g_app.tray_icon);
-
-	// Uninstall mouse hook
-	mouse_hook_uninstall(&g_app.mouse_hook);
-
 	// Stop the injector before the final ups so nothing can be sent after
 	// them. Every button gets an up: an extra up when the button is already
 	// up produces no window message, and a held/lost state is always cleared.
-	bool worker_stopped = debounce_stop(&g_app.debounce, 2000);
+	// A logoff gets a shorter wait because the process may be killed as soon
+	// as WM_ENDSESSION returns.
+	bool worker_stopped = debounce_stop(&g_app.debounce, ending_session ? 500 : 2000);
 	if (worker_stopped)
 		debounce_flush_all_ups(&g_app.debounce);
+
+#ifndef NDEBUG
+	/* The injector is stopped and the hook is gone, so this is the final count:
+	   a non-zero value means the queue had to drop a release. */
+	LOG_INFO(&g_app.logger, "Dropped injection batches: %I32u",
+			 debounce_get_dropped_batches(&g_app.debounce));
+#endif
 
 	// Cleanup modules
 	debounce_cleanup(&g_app.debounce);
@@ -365,6 +468,12 @@ static void ShutdownApp(void)
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "Application shutdown complete");
 #endif
+}
+
+// Normal exit path: give a still-running Store query its grace period.
+static void ShutdownApp(void)
+{
+	ShutdownAppInternal(false);
 }
 
 // Toggle Smart Drag for one button. It is per button because the right
@@ -876,6 +985,27 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		{
 			EnsureTrayIcon(false);
 		}
+		else if (wParam == 3 && g_app.license_pending)
+		{
+			/* Store never answered: stop blocking the UI. The state stays
+			   UNKNOWN (fail-open full); a late result may still update it. */
+			g_app.license_pending = false;
+			KillTimer(hWnd, 3);
+		}
+		else if (wParam == 4 && g_app.review_due)
+		{
+			/* The threshold only owed the prompt. Show it now if the user
+			   is idle; otherwise keep polling, and stop once it was
+			   attempted or can never be shown in this run. */
+			MaybeShowReviewPrompt();
+			if (g_app.review_prompted || g_app.review_shown_this_run ||
+				(!g_app.license_pending &&
+				 g_app.license.state == STORE_LICENSE_EXPIRED))
+			{
+				KillTimer(hWnd, 4);
+				g_app.review_due = false;
+			}
+		}
 		return 0;
 
 	case WM_NOTIFYICON:
@@ -897,48 +1027,41 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		tray_icon_show_balloon(&g_app.tray_icon,
 							   loc_str(LOC_ALREADY_RUNNING),
 							   loc_str(LOC_ALREADY_RUNNING_TEXT),
-							   NIIF_INFO, 5000);
+							   NIIF_INFO);
 		return 0;
 
 	case WM_MOUSEFIX_LICENSE:
 		{
-			StoreLicenseState previous = g_app.license.state;
+			KillTimer(g_app.hWnd, 3);
 			g_app.license.state = (StoreLicenseState)wParam;
 			g_app.license.days_remaining = (int)lParam;
 			g_app.license_pending = false;
+
+			if (g_app.license_thread && WaitForSingleObject(g_app.license_thread, 0) == WAIT_OBJECT_0)
+			{
+				CloseHandle(g_app.license_thread);
+				g_app.license_thread = NULL;
+			}
 
 			if (g_app.license.state == STORE_LICENSE_EXPIRED)
 			{
 				if (!g_app.trial_expired_notified)
 				{
-					tray_icon_show_balloon(&g_app.tray_icon,
-										   loc_str(LOC_TRIAL_EXPIRED_TITLE),
-										   loc_str(LOC_TRIAL_EXPIRED_TEXT),
-										   NIIF_WARNING, 8000);
-					g_app.trial_expired_notified = true;
-					SaveSettings();
+					// The tray may not be up yet when the app started at logon:
+					// keep the hint pending and retry it from EnsureTrayIcon.
+					g_app.trial_expired_pending = true;
+					MaybeShowTrialExpiredHint();
 				}
 			}
 			else
 			{
 				if (g_app.license.state == STORE_LICENSE_UNKNOWN)
 					OutputDebugStringW(L"MouseFix: Store license unavailable, running as full version.\n");
-				if (store_license_purchase_completed(previous, g_app.license.state))
-				{
-					tray_icon_show_balloon(&g_app.tray_icon,
-										   loc_str(LOC_PURCHASE_CONFIRMED_TITLE),
-										   loc_str(LOC_PURCHASE_CONFIRMED_TEXT),
-										   NIIF_INFO, 8000);
-				}
 				// Full, trial, or unknown all keep filtering; check the review
 				// trigger now that the trial state is known.
 				MaybeShowReviewPrompt();
 			}
 		}
-		return 0;
-
-	case WM_MOUSEFIX_REVIEW:
-		MaybeShowReviewPrompt();
 		return 0;
 
 	case WM_COMMAND:
@@ -1067,14 +1190,61 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 								loc_button_name(button_id), THRESHOLD_MIN_VALUE, THRESHOLD_MAX_VALUE);
 
 				DebounceButtonConfig config = debounce_get_button_config(&g_app.debounce, (MouseButton)button_id);
-				if (InputBox(prompt, input, _countof(input),
+				/* The input box is modal too, so a deferred prompt stays
+				   deferred until it closes. */
+				g_app.modal_depth++;
+				bool entered = InputBox(prompt, input, _countof(input),
 						 (int)config.threshold_ms,
-						 THRESHOLD_MIN_VALUE, THRESHOLD_MAX_VALUE))
+						 THRESHOLD_MIN_VALUE, THRESHOLD_MAX_VALUE);
+				g_app.modal_depth--;
+				/* The session can end inside the input box's message pump:
+				   teardown has already deleted the debouncer's locks, so the
+				   continuation must not write the threshold. */
+				if (g_app.shut_down)
+					return 0;
+				if (entered)
 				{
 					SetButtonThreshold((MouseButton)button_id, _wtoi(input));
 				}
 				return 0;
 			}
+		}
+		break;
+
+	case WM_QUERYENDSESSION:
+		// Let the logoff or shutdown proceed; WM_ENDSESSION does the cleanup.
+		return TRUE;
+
+	case WM_ENDSESSION:
+		// wParam TRUE means the session is really ending: this is the last
+		// chance to release a held button, and there is no time to wait on the
+		// license thread or a stuck injector.
+		if (wParam)
+		{
+			ShutdownAppInternal(true);
+			// Tear the window down too: the license thread is deliberately not
+			// joined, and its post must never reach a handler that touches the
+			// critical sections already deleted above. WM_DESTROY is a no-op
+			// via the shut_down guard and posts WM_QUIT, ending wWinMain's loop.
+			DestroyWindow(hWnd);
+		}
+		return 0;
+
+	case WM_WTSSESSION_CHANGE:
+		// The release can land on the secure desktop while the session is
+		// locked, so the hook never sees it. Recover when the desktop returns.
+		if (wParam == WTS_SESSION_UNLOCK)
+			debounce_recover_from_lost_input(&g_app.debounce);
+		return 0;
+
+	case WM_POWERBROADCAST:
+		// Same for a release lost across a suspend/resume. Every other
+		// power event, suspend queries included, still goes to DefWindowProc
+		// so answering them keeps its original meaning.
+		if (wParam == PBT_APMRESUMEAUTOMATIC)
+		{
+			debounce_recover_from_lost_input(&g_app.debounce);
+			return TRUE;
 		}
 		break;
 
@@ -1102,29 +1272,26 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 // Show context menu
 static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 {
-	RequestLicenseQuery();
+	/* The Store license is read once at startup (see RequestLicenseQuery at init).
+	   Do not re-query here: a per-open Store call was the 0xC0000005 crash path. */
 	SetForegroundWindow(hWnd);
+	/* The menu is a modal surface: the review prompt must wait for it. */
+	g_app.modal_depth++;
 	context_menu_show(&g_app.context_menu, hWnd, x, y, &g_app.debounce, &g_app.license);
+	g_app.modal_depth--;
 }
 
-// Read the license outside the UI thread. Repeated menu opens while one query
-// is running do not create more threads.
+// Read the license outside the UI thread, once at startup. A Store call that
+// never answers gives up after LICENSE_STARTUP_QUERY_TIMEOUT_MS so it cannot
+// block the review prompt forever.
 static void RequestLicenseQuery(void)
 {
 	if (g_app.license_pending)
 		return;
 
-	// Reuse the slot only after the previous worker has actually exited.
-	if (g_app.license_thread)
-	{
-		DWORD wait = WaitForSingleObject(g_app.license_thread, 0);
-		if (wait == WAIT_TIMEOUT)
-			return;
-		CloseHandle(g_app.license_thread);
-		g_app.license_thread = NULL;
-	}
-
 	g_app.license_pending = true;
+	SetTimer(g_app.hWnd, 3, LICENSE_STARTUP_QUERY_TIMEOUT_MS, NULL);
+
 	HANDLE worker = CreateThread(NULL, 0, LicenseQueryThread, NULL, 0, NULL);
 	if (worker)
 	{
@@ -1132,8 +1299,7 @@ static void RequestLicenseQuery(void)
 		return;
 	}
 
-	// A failed query is the existing fail-open path: keep filtering and let
-	// the next menu open try again.
+	// A failed query is the existing fail-open path: keep filtering.
 	g_app.license_pending = false;
 	g_app.license.state = STORE_LICENSE_UNKNOWN;
 	g_app.license.days_remaining = 0;
@@ -1198,7 +1364,10 @@ static bool ShowReviewPrompt(void)
 	cfg.nDefaultButton = 1;
 
 	int result = 0;
+	/* The task dialog is a modal surface: the deferred retry must see it. */
+	g_app.modal_depth++;
 	HRESULT hr = TaskDialogIndirect(&cfg, &result, NULL, NULL);
+	g_app.modal_depth--;
 	if (SUCCEEDED(hr) && result == 1)
 		OpenReviewPage();
 
@@ -1210,21 +1379,34 @@ static bool ShowReviewPrompt(void)
 // shown. Never collides with the trial-ended prompt (that one wins).
 static void MaybeShowReviewPrompt(void)
 {
-	if (g_app.license_pending)
-		return;
-	if (g_app.license.state == STORE_LICENSE_EXPIRED)
+	if (g_app.shut_down)
 		return;
 
-	ReviewDecisionInput in;
+	ReviewDecisionInput in = {0};
 	in.cumulative_blocks = g_app.cumulative_blocks;
 	in.already_prompted = g_app.review_prompted;
+	in.license_pending = g_app.license_pending;
+	in.expired = g_app.license.state == STORE_LICENSE_EXPIRED;
+	in.any_button_down = debounce_any_button_active(&g_app.debounce);
+	in.any_pending_release = debounce_has_pending_releases(&g_app.debounce);
+	in.modal_open = g_app.modal_depth > 0;
 
+	/* Deferred, not dropped: while the user is busy the retry timer keeps
+	   asking, so the one prompt is spent on an idle moment. */
+	if (!review_gate_can_show(&in))
+		return;
 	if (!review_gate_should_attempt(g_app.review_prompted,
 									g_app.review_shown_this_run, &in))
 		return;
 
 	g_app.review_shown_this_run = true; /* one attempt per run */
-	if (ShowReviewPrompt())
+	bool shown = ShowReviewPrompt();
+	/* WM_ENDSESSION can tear the app down inside the modal dialog's message
+	   pump. The debouncer's critical sections are gone by the time the call
+	   returns, so the continuation must not persist anything. */
+	if (g_app.shut_down)
+		return;
+	if (shown)
 	{
 		g_app.review_prompted = true;
 		SaveSettings();
@@ -1241,12 +1423,15 @@ static void AccumulateCumulativeBlocks(void)
 		g_app.cumulative_blocks += (uint64_t)(total - g_app.last_seen_blocks);
 	g_app.last_seen_blocks = total;
 
+	/* The threshold only makes the prompt owed. It is shown later, from the
+	   retry timer, once the user is idle; never from this hook callback. */
 	if (!g_app.review_prompted && !g_app.review_shown_this_run &&
-		!g_app.license_pending &&
-		g_app.license.state != STORE_LICENSE_EXPIRED &&
+		!g_app.review_due &&
 		g_app.cumulative_blocks >= REVIEW_BLOCK_THRESHOLD)
 	{
-		PostMessage(g_app.hWnd, WM_MOUSEFIX_REVIEW, 0, 0);
+		g_app.review_due = true;
+		if (!SetTimer(g_app.hWnd, 4, 1000, NULL))
+			g_app.review_due = false;
 	}
 }
 
@@ -1259,32 +1444,100 @@ static void CDECL ShowErrorMessageBox(LPCWSTR message, ...)
 	StringCchVPrintf(buffer, ARRAYSIZE(buffer), message, args);
 	va_end(args);
 
+	/* The message box is modal: a deferred review prompt waits for it. */
+	g_app.modal_depth++;
 	MessageBox(NULL, buffer, L"MouseFix", MB_OK | MB_ICONERROR);
+	g_app.modal_depth--;
+}
+
+// A second launch must hand the request to the copy that already runs instead
+// of vanishing silently. That copy owns the mutex before it registers the
+// window class, so the first lookup can miss it.
+//
+// The old process keeps the mutex until the very end of wWinMain even though it
+// destroys its window earlier (Exit can block on the license thread and the
+// injector). A launch that races that window retries the mutex itself, not just
+// the window: if the old process ended first, this function takes over its role
+// and the caller starts normally instead of reporting success and exiting. The
+// stale handle from the first CreateMutexW has to be closed before each retry,
+// or it would keep the named mutex alive and ERROR_ALREADY_EXISTS forever.
+static InstanceResult ActivateExistingInstance(void)
+{
+	if (g_app.mutex)
+	{
+		CloseHandle(g_app.mutex);
+		g_app.mutex = NULL;
+	}
+
+	for (int attempt = 0; attempt < INSTANCE_RETRY_ATTEMPTS; attempt++)
+	{
+		Sleep(INSTANCE_RETRY_DELAY_MS);
+
+		// A live window wins: the old copy is neither between CreateWindow and
+		// its message loop nor past DestroyWindow, so the balloon reaches it.
+		HWND existing = FindWindowW(WINDOW_CLASS_NAME, NULL);
+		if (existing)
+		{
+			PostMessageW(existing, WM_MOUSEFIX_SHOW, 0, 0);
+			return INSTANCE_ACTIVATED;
+		}
+
+		SetLastError(0);
+		HANDLE mutex = CreateMutexW(NULL, TRUE, MUTEX_GUID);
+		DWORD error = GetLastError();
+		if (mutex && error != ERROR_ALREADY_EXISTS)
+		{
+			g_app.mutex = mutex;
+			return INSTANCE_ACQUIRED;
+		}
+		if (mutex)
+			CloseHandle(mutex);
+		else if (error != ERROR_ACCESS_DENIED)
+			return INSTANCE_FAILED;
+	}
+
+	OutputDebugStringW(L"MouseFix: another instance runs but its window was not found.\n");
+	return INSTANCE_ACTIVATED;
 }
 
 // Entry point
 int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ PWSTR lpCmdLine, _In_ int nCmdShow)
 {
+	(void)hPrevInstance;
+	(void)lpCmdLine;
+	(void)nCmdShow;
+
 	// Keep the tray menu and the threshold dialog sharp on scaled displays.
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-	// Limit to one instance
+	// Limit to one instance. An existing mutex, or one that a copy at another
+	// integrity level owns, means another copy is already running: hand the
+	// launch to it instead of starting a second hook.
+	SetLastError(0);
 	g_app.mutex = CreateMutexW(NULL, TRUE, MUTEX_GUID);
 	DWORD mutex_error = GetLastError();
+
+	if (mutex_error == ERROR_ALREADY_EXISTS || mutex_error == ERROR_ACCESS_DENIED)
+	{
+		InstanceResult instance = ActivateExistingInstance();
+		if (instance == INSTANCE_FAILED)
+		{
+			DWORD instance_error = GetLastError();
+			ShowErrorMessageBox(loc_str(LOC_ERR_MUTEX), instance_error);
+			return EXIT_FAILURE;
+		}
+		if (instance == INSTANCE_ACTIVATED)
+			return EXIT_SUCCESS;
+
+		// INSTANCE_ACQUIRED: the old copy ended while we retried, so the
+		// mutex is ours now. Fall through and start normally instead of
+		// silently doing nothing.
+	}
 
 	if (!g_app.mutex)
 	{
 		ShowErrorMessageBox(loc_str(LOC_ERR_MUTEX), mutex_error);
 		return EXIT_FAILURE;
-	}
-
-	if (mutex_error == ERROR_ALREADY_EXISTS || mutex_error == ERROR_ACCESS_DENIED)
-	{
-		HWND existing = FindWindowW(WINDOW_CLASS_NAME, NULL);
-		if (existing)
-			PostMessageW(existing, WM_MOUSEFIX_SHOW, 0, 0);
-		CloseHandle(g_app.mutex);
-		return EXIT_SUCCESS;
 	}
 
 	g_app.hInstance = hInstance;

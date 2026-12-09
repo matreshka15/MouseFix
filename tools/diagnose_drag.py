@@ -10,8 +10,8 @@ import sys
 from collections import deque
 
 # Windows API
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 WH_MOUSE_LL = 14
 HC_ACTION = 0
@@ -159,10 +159,14 @@ def main():
 
     # 安装钩子
     callback = HOOKPROC(low_level_mouse_proc)
+    ctypes.set_last_error(0)
     hook = user32.SetWindowsHookExW(WH_MOUSE_LL, callback, None, 0)
 
     if not hook:
-        print("❌ 无法安装鼠标钩子（需要管理员权限？）")
+        error = ctypes.get_last_error()
+        print(f"❌ 无法安装鼠标钩子（GetLastError={error}）")
+        print("   低层鼠标钩子不需要管理员权限；它必须以与目标窗口相同的完整性级别运行。")
+        print("   如果错误来自安全软件拦截钩子，请按上面的错误码排查（5 = ERROR_ACCESS_DENIED）。")
         sys.exit(1)
 
     print("✅ 钩子已安装，开始监听...")

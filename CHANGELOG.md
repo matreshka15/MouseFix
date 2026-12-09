@@ -2,6 +2,48 @@
 
 MouseFix ships through the Microsoft Store. This file records what changed in the source.
 
+## 1.0.13 — 2026-12-09
+
+- Read the Store license once at startup. Opening the tray menu no longer re-queries it; after buying in the Store, restart MouseFix to resume filtering, and the menu and the trial-ended hint say so.
+- A Store query that never answers now gives up after 15 seconds instead of blocking the UI, and quitting waits at most a second for the license thread.
+- Fix the event order after a slow click or a drag: the injected release is confirmed before the next press is queued, so a target no longer sees a new button-down before the matching button-up.
+- When an injected batch fails, release the affected buttons instead of leaving them held down.
+- After an unlock or a resume from sleep, re-send the release for any button still held, so the first real click is not swallowed.
+- A trial-ended balloon now waits until the tray is ready instead of being lost, and the English trial menu entry is no longer truncated.
+- Ask for a review only while the app is idle; the dialog no longer appears in the middle of a drag or while a menu is open.
+- Starting a new instance while the old one exits no longer races, so a restart is reliable.
+- Engineering: the build is /W4 /WX on every configuration, Debug builds are in the test matrix, the version string is derived from a single macro, and x86 is out of the default release build (64-bit x64 and ARM64 only).
+- 89 test groups, 499 assertions, all passing. Restricted accounts skip 6 registry fixtures instead of failing.
+
+中文
+
+- 商店许可证只在启动时读一次，打开托盘菜单不再重新查询；在商店购买后需要重启 MouseFix 才能恢复过滤，菜单和试用到期提示都会写明这一点。
+- 商店查询一直不返回时，15 秒后放弃等待，不再堵住界面；退出时最多等许可证线程一秒。
+- 修复慢点击或拖拽松开后的事件顺序：注入的松开发完并确认后，才放出下一次按下，目标窗口不会再看到「新按下」先于「旧松开」。
+- 注入批次失败时，给受影响的按键补发松开，不再让目标窗口以为按键一直按着。
+- 解锁或从休眠恢复后，给仍按着的按键补发松开，恢复后的第一次真实点击不会被吞掉。
+- 试用到期气球通知会等托盘就绪再显示，不再丢失；英文界面的试用菜单项不再被截断。
+- 评价弹窗只在空闲时出现，拖拽中途或菜单打开时不再弹出。
+- 新实例在旧实例退出时启动不再有竞态，重启是可靠的。
+- 工程改动：所有配置启用 /W4 /WX，Debug 构建纳入测试矩阵，版本号由同一个宏派生，x86 移出默认发布构建（只保留 64 位 x64 和 ARM64）。
+- 89 组、499 项单测全部通过；受限账户会跳过 6 个注册表夹具，而不是报错。
+
+## 1.0.12 — 2026-12-08
+
+- Stop the crash (0xC0000005) when the tray menu is opened: pin the process MTA so the short-lived Store query threads cannot tear it down.
+- A balloon notification no longer writes `uTimeout`, which shares storage with `uVersion`; the tray icon can be restored again after an Explorer restart.
+- Query the Store once at startup; after a FULL license, re-check only every 6 hours. UNKNOWN, TRIAL and EXPIRED still re-check on each menu open.
+- Close the license worker handle as soon as it exits, and let a query that never returns stop blocking new ones.
+- 68 test groups, 311 assertions, all passing.
+
+中文
+
+- 修复打开托盘菜单时的崩溃（0xC0000005）：把进程的 MTA 钉住，短命的许可证查询线程退出时不会再把它拆掉。
+- 气泡通知不再写 `uTimeout`（它和 `uVersion` 共用存储），资源管理器重启后托盘图标能正常恢复。
+- 商店许可证只在启动时查一次；已经是完整版就最多每 6 小时复查一次。未知、试用、试用过期仍会在每次打开菜单时复查。
+- 许可证线程退出后马上关掉句柄；查询卡死时不再永久挡住新的查询。
+- 68 组、311 项单测全部通过。
+
 ## 1.0.11 — 2026-11-30
 
 - Let drag releases pass through when the target runs at a higher integrity level, so an administrator window cannot be left holding the button.

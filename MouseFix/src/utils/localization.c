@@ -39,6 +39,7 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"MouseFix - click to configure",
     L"MouseFix is running",
     L"All buttons are on. The icon is in the notification area, possibly under ^. Click it to switch buttons and set thresholds. It starts with Windows; turn that off in Settings > Apps > Startup.",
+    L"MouseFix is running in the notification area. Click the icon to configure it. Start it from your startup folder to run at login.",
     L"Left",
     L"Right",
     L"Middle",
@@ -55,16 +56,15 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"Trial: %d days left · Buy full version",
     L"Trial ended · Buy full version",
     L"MouseFix trial ended",
-    L"Your trial has ended. After buying, click the tray icon again. MouseFix will check your purchase and resume filtering.",
+    L"Your trial has ended. Buy in the Microsoft Store, then restart MouseFix to resume filtering.",
     L"Has MouseFix helped?",
     L"If it has stopped the false clicks, would you leave a Store review?",
     L"Rate now",
     L"No thanks",
-    L"Purchase confirmed",
-    L"MouseFix is filtering again. No restart needed.",
     L"Couldn't save your settings. Your change works for now, but it may be lost when you restart MouseFix. Error: %lu",
     L"Some settings couldn't be read",
     L"MouseFix started with defaults for this session.",
+    L"Restart MouseFix after buying",
 };
 
 static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
@@ -103,6 +103,7 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"MouseFix — 点一下查看设置",
     L"MouseFix 已启动",
     L"已全部启用。图标在任务栏的通知区域，可能收进 ^ 里。点一下图标可以开关按键、调整阈值。它默认随 Windows 启动；不想自启，在 设置 > 应用 > 启动 里关掉。",
+    L"MouseFix 已在通知区域运行，点一下图标可以设置。想开机自启，请把它放进启动文件夹。",
     L"左键",
     L"右键",
     L"中键",
@@ -119,16 +120,15 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"试用还剩 %d 天 · 购买完整版",
     L"试用已结束 · 购买完整版",
     L"MouseFix 试用已结束",
-    L"试用期到了。购买后再点一下托盘图标，确认购买后会继续过滤误点击。",
+    L"试用期到了。在 Microsoft Store 购买后，重启 MouseFix 即可恢复过滤。",
     L"MouseFix 帮上忙了吗？",
     L"如果它帮你挡住了误双击，愿意在商店留个评价吗？",
     L"去评价",
     L"不用了，谢谢",
-    L"购买已生效",
-    L"MouseFix 已恢复过滤，不用重启。",
     L"设置没存上。这次调整现在有效，但重启后可能丢。错误码：%lu",
     L"有些设置没读出来",
     L"这次先按默认值运行。",
+    L"购买后重启 MouseFix 生效",
 };
 
 /* Compile-time check that both tables cover every LocId. */
@@ -157,6 +157,12 @@ const wchar_t *loc_str(LocId id)
         id = LOC_TOTAL_BLOCKED;
 
     return use_chinese() ? STRINGS_ZH[id] : STRINGS_EN[id];
+}
+
+/* Test hook so a unit test can pin both languages on any machine. */
+void loc_set_language(int value)
+{
+    language = value;
 }
 
 const wchar_t *loc_button_name(int button)

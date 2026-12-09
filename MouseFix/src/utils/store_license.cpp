@@ -1,6 +1,7 @@
 #include "store_license.h"
 
 #include <windows.h>
+#include <objbase.h>
 #include <appmodel.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
@@ -13,7 +14,14 @@ using namespace winrt::Windows::Services::Store;
 /* StoreContext::GetDefault can access-violate outside a packaged process, and
    C++ exceptions cannot catch that. Source-only runs must stay on the UNKNOWN
    fail-open path instead of entering the Store projection at all. */
-static bool has_package_identity()
+/* The MTA must live until the process exits: after the one startup query
+   thread has returned, WinRT still needs COM, and tearing the MTA down would
+   access-violate (0xC0000005) a later Store call. Holding one usage cookie for
+   the process lifetime keeps it alive. Never decrement it: process exit
+   reclaims it. */
+static CO_MTA_USAGE_COOKIE s_mta_cookie = nullptr;
+
+bool store_license_has_package_identity()
 {
     UINT32 length = 0;
     LONG result = GetCurrentPackageFullName(&length, NULL);
@@ -54,11 +62,13 @@ void store_license_query(StoreLicenseInfo *out)
 	out->state = STORE_LICENSE_UNKNOWN;
 	out->days_remaining = 0;
 
-	if (!has_package_identity())
+	if (!store_license_has_package_identity())
 		return;
 
 	try
 	{
+		if (!s_mta_cookie)
+			CoIncrementMTAUsage(&s_mta_cookie);
 		init_apartment(apartment_type::multi_threaded);
 		out->state = query_impl(&out->days_remaining);
 	}

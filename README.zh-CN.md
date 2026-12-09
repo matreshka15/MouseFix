@@ -37,7 +37,7 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 
 日常使用无感知延迟。
 
-拖拽保护是唯一的例外：按住拖动后松开，操作最多延迟 150ms 才生效，用于区分拖拽与抖动。该功能默认仅对左键开启。
+拖拽保护是唯一的例外：按住拖动后松开，操作会延迟 150–165ms 才生效，用于区分拖拽与抖动。该功能默认仅对左键开启。
 
 ## 安装
 
@@ -52,20 +52,22 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 | 开机自启 | 默认开，能在「设置 > 应用 > 启动」里关 | 不自动注册，跑一次 `add_to_startup.ps1` |
 | 适合谁 | 装完就忘，不想管版本 | 想看代码、自己定版本 |
 
-两列对应同一份源码，商店版即由本仓库编译而成。当前版本 1.0.11，更早的改动记录在 [CHANGELOG.md](CHANGELOG.md)。
+两列对应同一份源码，商店版即由本仓库编译而成。当前版本 1.0.13，更早的改动记录在 [CHANGELOG.md](CHANGELOG.md)。
 
 <details>
 <summary>从源码编译</summary>
 
 1. 用 Visual Studio 2022 打开 `MouseFix/MouseFix.sln`。
-2. 选 `Release`，编 `x64`、`x86` 或 `ARM64`；也可以跑 `build_release.bat`，一次编出三个架构。
-3. 把 `add_to_startup.ps1` 放到 exe 同目录，运行一次 `.\add_to_startup.ps1`，即可注册开机自启。想取消时运行 `.\add_to_startup.ps1 -Remove`；默认用 Startup 文件夹，也可以用 `-Method Registry` 写当前用户的 Run 项。
+2. 选 `Release`，编 `x64` 或 `ARM64`。MouseFix 只有 64 位，不再提供 x86 版本；也可以跑 `build_release.bat x64 ARM64`，一次编出两个架构。
+3. 把 `add_to_startup.ps1` 放到 exe 同目录，运行一次：
+   `powershell -ExecutionPolicy Bypass -File .\add_to_startup.ps1 -Path .\MouseFix-x64.exe`
+   想取消时运行 `.\add_to_startup.ps1 -Remove`；默认用 Startup 文件夹，也可以用 `-Method Registry` 写当前用户的 Run 项。
 
 设置存在 `HKCU\Software\MouseFix`。
 
 </details>
 
-也可以用 legacy 版本：[Releases](https://github.com/matreshka15/MouseFix/releases) 里的 v1.0.4，独立 exe，下载下来双击就能跑。
+也可以用 legacy 版本：[Releases](https://github.com/matreshka15/MouseFix/releases/tag/v1.0.4) 里的 v1.0.4（[x64](https://github.com/matreshka15/MouseFix/releases/download/v1.0.4/MouseFix-x64.exe)、[x86](https://github.com/matreshka15/MouseFix/releases/download/v1.0.4/MouseFix-x86.exe)），独立 exe，下载下来双击就能跑。
 
 ## 阈值和预设
 
@@ -85,6 +87,20 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 
 上手不需要理解参数：从三组预设里选一个，窗口关掉就生效。数值调大，过滤更彻底，快速连点可能被一并拦截；调小则更跟手，但会漏过少量抖动。不满意再在预设基础上微调一两个档位即可。
 
+## 常见问题
+
+**怎么退出 MouseFix？** 右键托盘图标，选「退出」。进程会在一秒内结束，即使商店许可证查询一直不返回也不会卡住。
+
+**某个按键还是不对，或者想先停掉过滤。** 打开托盘菜单点「全部禁用」即可停止过滤，也可以在同一菜单里按按键关掉拖拽保护。两者都会被记住。
+
+**双击问题又回来了。** 安全软件可能拦住了低级鼠标钩子。先确认 MouseFix 是否被隔离或静默拦截，放行后重新启动；MouseFix 不会和它抢钩子。
+
+**前台是管理员窗口。** 普通权限进程无法往更高权限窗口注入输入，所以 MouseFix 在这种窗口上直接放行拖拽松开。点击和滚轮过滤仍然工作。
+
+**日志在哪？** Release 版本完全没有日志代码。Debug 版本通过调试器输出，用 DebugView 或 Visual Studio 查看。
+
+**怎么更新和卸载？** 商店版从商店更新：设置 > 应用 > 已安装的应用 > MouseFix > 卸载。便携版换掉 exe 就是更新；卸载时删掉 exe，删除 `HKCU\Software\MouseFix`，再运行一次 `add_to_startup.ps1 -Remove`。
+
 ## 支持 MouseFix
 
 要是它帮你把手上这只多用几年，可以在商店买一份支持我 ❤️。不买也完全没关系，源码一直公开，想自己编一份随时都行。
@@ -93,12 +109,12 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 
 MouseFix 不收集遥测，也不保存鼠标事件。设置和累计拦截次数只留在本机。
 
-启动和重新检查购买状态时，程序会调用 Windows 商店接口。这个系统接口可能联网，但不会带走鼠标数据。只有你主动打开商店、GitHub 或邮件链接时，程序才会启动对应应用。
+MouseFix 只在启动时读一次 Windows 商店许可证，运行期间不再复查。在商店购买后，需要重启 MouseFix 才会恢复过滤。这个系统接口可能联网，但不会带走鼠标数据。只有你主动打开商店、GitHub 或邮件链接时，程序才会启动对应应用。
 
 Release 版本不包含日志代码。
 
 ## 许可
 
-MIT License。原作者是 [marvinlehmann](https://github.com/marvinlehmann)，现在是我 [matreshka15](https://github.com/matreshka15) 在维护。
+MIT License。原作者是 [marvinlehmann](https://github.com/marvinlehmann)，现在由 Hank Li（[matreshka15](https://github.com/matreshka15)）维护。
 
 遇到问题，到 [Issues](https://github.com/matreshka15/MouseFix/issues) 说一声。附上鼠标型号、Windows 版本和当时用的阈值。
