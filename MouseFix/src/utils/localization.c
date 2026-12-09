@@ -118,7 +118,7 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"试用还剩 %d 天 · 购买完整版",
     L"试用已结束 · 购买完整版",
     L"MouseFix 试用已结束",
-    L"试用期到了。购买后再点一下托盘图标，确认购买后会继续过滤误点击。",
+    L"试用期到了。在 Microsoft Store 购买后，重启 MouseFix 即可恢复过滤。",
     L"MouseFix 帮上忙了吗？",
     L"如果它帮你挡住了误双击，愿意在商店留个评价吗？",
     L"去评价",
