@@ -1526,6 +1526,23 @@ int main(void)
     }
     manager.send_input = stub_send;
 
+    TEST("Lost-input recovery releases held buttons");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "recovery init");
+        clear_queue(&m);
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
+        m.buttons[MOUSE_BUTTON_LEFT].replayInflight = true;
+        m.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_CONFIRMING;
+        debounce_recover_from_lost_input(&m);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "left reset to IDLE");
+        CHECK(m.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE, "right reset to IDLE");
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].replayInflight, "inflight flag cleared");
+        CHECK(m.inject_count >= 2, "one UP queued per held button");
+        CHECK(m.inject_count <= MOUSE_BUTTON_COUNT, "no UP for idle buttons");
+        debounce_cleanup(&m);
+    }
+
     TEST("Settings round-trip under a real registry key");
     {
         wchar_t path[128];

@@ -769,6 +769,52 @@ void debounce_check_deferred_releases(DebounceManager *manager)
     LeaveCriticalSection(&manager->cs);
 }
 
+/* Windows can lose a button-up while the session is locked or the machine
+   is suspended: the hook sees the press, then the release goes to the
+   secure desktop or never arrives. The state machine would keep the
+   button held, and the target may too. Queue one up for every button the
+   state machine still holds and reset its state. An extra up for a button
+   that is already up produces no window message, so the batch is safe. */
+void debounce_recover_from_lost_input(DebounceManager *manager)
+{
+    if (!manager || !manager->cs_ready)
+        return;
+
+    INPUT inputs[MOUSE_BUTTON_COUNT];
+    MouseButton buttons[MOUSE_BUTTON_COUNT];
+    int count = 0;
+
+    EnterCriticalSection(&manager->cs);
+    for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+    {
+        ButtonDebounceData *data = &manager->buttons[i];
+        if (data->state == BTN_STATE_IDLE && !data->upGated && !data->replayInflight)
+            continue;
+
+        /* Only buttons have a release to queue; the wheel has no up event. */
+        DWORD flags, mouse_data;
+        if (get_button_up((MouseButton)i, &flags, &mouse_data))
+        {
+            fill_mouse_input(&inputs[count], flags, mouse_data);
+            buttons[count] = (MouseButton)i;
+            count++;
+        }
+
+        data->state = BTN_STATE_IDLE;
+        data->releaseWasDrag = false;
+        data->wheelDirection = 0;
+        data->replayInflight = false;
+        data->upGated = false;
+    }
+
+    /* Queue the batch while the button lock is held. enqueue_inputs writes
+       all entries or none, so a full queue cannot split the recovery. The
+       state is reset already, above: a button the state machine can no
+       longer see released must not stay held even if the queue refused it. */
+    debounce_enqueue_inputs(manager, inputs, buttons, count);
+    LeaveCriticalSection(&manager->cs);
+}
+
 void debounce_set_threshold(DebounceManager *manager, MouseButton button, uint32_t threshold_ms, uint32_t min_threshold_ms, uint32_t max_threshold_ms)
 {
     if (!manager || button < 0 || button >= MOUSE_BUTTON_COUNT)

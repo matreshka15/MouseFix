@@ -1,5 +1,6 @@
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "Winmm.lib")
+#pragma comment(lib, "Wtsapi32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #define STRICT
 #define _CRT_SECURE_NO_WARNINGS
@@ -7,6 +8,7 @@
 #include <Windowsx.h>
 #include <Commctrl.h>
 #include <shellapi.h>
+#include <wtsapi32.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <wchar.h>
@@ -72,6 +74,15 @@ typedef struct
 	bool review_shown_this_run;    // guard against a double prompt in one run
 	bool trial_expired_notified;   // persisted, one balloon only
 	bool settings_read_failed;     // warn once the tray is available
+
+	// Unlock/resume notifications: a release can be lost while the session
+	// is locked or the machine is suspended, so the held-button state has
+	// to be recovered when the desktop comes back.
+	bool session_notification;
+
+	// Teardown runs from WM_ENDSESSION, WM_DESTROY and the wWinMain error
+	// path; only the first caller does the work.
+	bool shut_down;
 } AppState;
 
 typedef enum
@@ -106,6 +117,7 @@ static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_
 static bool RegisterInvisibleClass(const HINSTANCE hInstance);
 static bool InitializeApp(void);
 static void ShutdownApp(void);
+static void ShutdownAppInternal(bool ending_session);
 static bool ActivateExistingInstance(void);
 static void ShowContextMenu(const HWND hWnd, const int x, const int y);
 static void OpenStorePage(void);
@@ -251,6 +263,17 @@ static bool InitializeApp(void)
 	// Query the Store license on a worker thread; it posts back when done.
 	RequestLicenseQuery();
 
+	// Ask for unlock/resume notifications. A release that lands on the
+	// secure desktop or is dropped across a suspend never reaches the hook,
+	// so the button state is recovered when the desktop comes back. Losing
+	// the registration only loses that recovery, never the app.
+	g_app.session_notification =
+		WTSRegisterSessionNotification(g_app.hWnd, NOTIFY_FOR_THIS_SESSION) != 0;
+#ifndef NDEBUG
+	if (!g_app.session_notification)
+		LOG_ERROR(&g_app.logger, "Failed to register session notifications");
+#endif
+
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "Application initialized successfully");
 #endif
@@ -313,9 +336,17 @@ static void EnsureTrayIcon(bool restore)
 	SetTimer(g_app.hWnd, 2, 2000, NULL);
 }
 
-// Shutdown application
-static void ShutdownApp(void)
+// Tear the app down. The session-end path (WM_ENDSESSION) must not wait on
+// the license thread: the session is ending and Windows kills the process as
+// soon as the handler returns, so the wait would only delay the logoff. Every
+// other step is shared; the guard makes the WM_ENDSESSION, WM_DESTROY and
+// wWinMain error paths tear down exactly once.
+static void ShutdownAppInternal(bool ending_session)
 {
+	if (g_app.shut_down)
+		return;
+	g_app.shut_down = true;
+
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "Shutting down application...");
 #endif
@@ -326,6 +357,14 @@ static void ShutdownApp(void)
 	g_app.release_timer_active = false;
 	KillTimer(g_app.hWnd, 2);
 	KillTimer(g_app.hWnd, 3);
+
+	// The window still exists here, so drop the session notification before
+	// the tray icon and the hook go.
+	if (g_app.session_notification && g_app.hWnd)
+	{
+		WTSUnRegisterSessionNotification(g_app.hWnd);
+		g_app.session_notification = false;
+	}
 
 	// Take the tray icon and the hook down before anything that can block. A
 	// license query still inside WinRT must not keep the hook installed while
@@ -346,8 +385,8 @@ static void ShutdownApp(void)
 	// A Store query can still be inside WinRT after the window is gone. Give
 	// it a short grace period only: waiting the full query budget made Exit
 	// look hung. A query that misses the deadline keeps its handle and the
-	// process exit reclaims it.
-	if (g_app.license_thread)
+	// process exit reclaims it. A logoff skips the wait entirely.
+	if (!ending_session && g_app.license_thread)
 	{
 		DWORD wait = WaitForSingleObject(g_app.license_thread, 1000);
 		if (wait == WAIT_OBJECT_0)
@@ -360,7 +399,9 @@ static void ShutdownApp(void)
 	// Stop the injector before the final ups so nothing can be sent after
 	// them. Every button gets an up: an extra up when the button is already
 	// up produces no window message, and a held/lost state is always cleared.
-	bool worker_stopped = debounce_stop(&g_app.debounce, 2000);
+	// A logoff gets a shorter wait because the process may be killed as soon
+	// as WM_ENDSESSION returns.
+	bool worker_stopped = debounce_stop(&g_app.debounce, ending_session ? 500 : 2000);
 	if (worker_stopped)
 		debounce_flush_all_ups(&g_app.debounce);
 
@@ -373,6 +414,12 @@ static void ShutdownApp(void)
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "Application shutdown complete");
 #endif
+}
+
+// Normal exit path: give a still-running Store query its grace period.
+static void ShutdownApp(void)
+{
+	ShutdownAppInternal(false);
 }
 
 // Toggle Smart Drag for one button. It is per button because the right
@@ -1089,6 +1136,36 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 				}
 				return 0;
 			}
+		}
+		break;
+
+	case WM_QUERYENDSESSION:
+		// Let the logoff or shutdown proceed; WM_ENDSESSION does the cleanup.
+		return TRUE;
+
+	case WM_ENDSESSION:
+		// wParam TRUE means the session is really ending: this is the last
+		// chance to release a held button, and there is no time to wait on the
+		// license thread or a stuck injector.
+		if (wParam)
+			ShutdownAppInternal(true);
+		return 0;
+
+	case WM_WTSSESSION_CHANGE:
+		// The release can land on the secure desktop while the session is
+		// locked, so the hook never sees it. Recover when the desktop returns.
+		if (wParam == WTS_SESSION_UNLOCK)
+			debounce_recover_from_lost_input(&g_app.debounce);
+		return 0;
+
+	case WM_POWERBROADCAST:
+		// Same for a release lost across a suspend/resume. Every other
+		// power event, suspend queries included, still goes to DefWindowProc
+		// so answering them keeps its original meaning.
+		if (wParam == PBT_APMRESUMEAUTOMATIC)
+		{
+			debounce_recover_from_lost_input(&g_app.debounce);
+			return TRUE;
 		}
 		break;
 

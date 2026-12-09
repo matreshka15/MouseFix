@@ -141,6 +141,11 @@ bool debounce_init(DebounceManager *manager);
 void debounce_cleanup(DebounceManager *manager);
 bool debounce_stop(DebounceManager *manager, DWORD timeout_ms);
 void debounce_flush_all_ups(DebounceManager *manager);
+/* The desktop can come back with buttons the state machine still holds:
+   the release happened while the session was locked, on the secure
+   desktop, or during suspend. Queue one up for every held button and
+   reset the state so nothing is stuck down after unlock or resume. */
+void debounce_recover_from_lost_input(DebounceManager *manager);
 bool debounce_process_event(DebounceManager *manager, const MouseEvent *event);
 void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool enabled);
 DebounceButtonConfig debounce_get_button_config(DebounceManager *manager, MouseButton button);
