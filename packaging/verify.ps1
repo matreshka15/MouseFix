@@ -57,6 +57,25 @@ function Invoke-Checked {
     }
 }
 
+function Invoke-Git {
+    param([string[]]$Arguments)
+
+    $output = & git -C $root @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "git $($Arguments -join ' ') failed with exit code $LASTEXITCODE."
+    }
+    return $output
+}
+
+function Get-HeadCommit {
+    $lines = @(Invoke-Git -Arguments @("rev-parse", "HEAD"))
+    $sha = $lines | Where-Object { $_ -match '^[0-9a-f]{40}$' } | Select-Object -First 1
+    if (-not $sha) {
+        throw "Could not read the git HEAD commit."
+    }
+    return $sha
+}
+
 function Read-Xml {
     param([string]$FilePath)
     return [xml](Get-Content -LiteralPath $FilePath -Raw)
@@ -65,6 +84,9 @@ function Read-Xml {
 if (-not $Version) {
     $Version = Get-MouseFixVersion -HeaderPath $versionHeader
 }
+
+$headCommit = Get-HeadCommit
+Write-Output "Commit: $headCommit"
 
 $artifactRoot = Join-Path $root "artifacts\$Version"
 $checkRoot = Join-Path $artifactRoot "verify"

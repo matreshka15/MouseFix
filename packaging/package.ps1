@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Version
+    [string]$Version,
+    [switch]$AllowDirty
 )
 
 $ErrorActionPreference = "Stop"
@@ -59,12 +60,66 @@ function Invoke-Checked {
     }
 }
 
+function Invoke-Git {
+    param([string[]]$Arguments)
+
+    $output = & git -C $root @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "git $($Arguments -join ' ') failed with exit code $LASTEXITCODE."
+    }
+    return $output
+}
+
+function Get-HeadCommit {
+    $lines = @(Invoke-Git -Arguments @("rev-parse", "HEAD"))
+    $sha = $lines | Where-Object { $_ -match '^[0-9a-f]{40}$' } | Select-Object -First 1
+    if (-not $sha) {
+        throw "Could not read the git HEAD commit."
+    }
+    return $sha
+}
+
+function Assert-CleanWorkingTree {
+    $status = @(Invoke-Git -Arguments @("status", "--porcelain"))
+    if ($status.Count -gt 0) {
+        Write-Host "Dirty working tree:" -ForegroundColor Yellow
+        $status | ForEach-Object { Write-Host "  $_" }
+        throw "Working tree is dirty; commit first or pass -AllowDirty"
+    }
+}
+
+function Invoke-VersionCheck {
+    $checker = Join-Path $root "tools\check_versions.py"
+    if (-not (Test-Path -LiteralPath $checker -PathType Leaf)) {
+        throw "Missing version checker: $checker"
+    }
+    $python = Get-Command "python" -ErrorAction SilentlyContinue
+    if (-not $python) {
+        throw "python was not found; $checker needs Python 3."
+    }
+    & $python.Source $checker --root $root
+    if ($LASTEXITCODE -ne 0) {
+        throw "Version consistency check failed; see the messages above."
+    }
+}
+
 if (-not $Version) {
     $Version = Get-MouseFixVersion -HeaderPath $versionHeader
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
     throw "Version must have four numeric parts, for example 1.0.11.0."
 }
+
+# Release artifacts have to be traceable to a commit, so refuse to package a
+# tree that contains uncommitted work unless the caller explicitly allows it.
+# The gate runs before any artifact is created or deleted.
+if (-not $AllowDirty) {
+    Assert-CleanWorkingTree
+}
+
+Invoke-VersionCheck
+$headCommit = Get-HeadCommit
+Write-Host "Commit: $headCommit"
 
 $makeappx = Find-MakeAppx
 $artifactRoot = Join-Path $root "artifacts\$Version"
@@ -100,4 +155,6 @@ foreach ($architecture in @("x64", "arm64")) {
 $bundlePath = Join-Path $artifactRoot "MouseFix-$Version.msixbundle"
 Invoke-Checked -FilePath $makeappx -Arguments @("bundle", "/d", $bundleSource, "/p", $bundlePath, "/bv", $Version, "/o")
 
+$bundleHash = (Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256).Hash
 Write-Host "Created $bundlePath"
+Write-Host "SHA256: $bundleHash"
