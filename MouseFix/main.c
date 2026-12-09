@@ -66,8 +66,6 @@ typedef struct
 	StoreLicenseInfo license;
 	bool license_pending;
 	HANDLE license_thread;
-	int64_t license_last_query_ms;     // when the last query actually started
-	int64_t license_query_started_ms;  // start of the in-flight query, for the timeout
 	uint64_t cumulative_blocks;    // filtered clicks, survives "Reset Statistics"
 	uint64_t last_seen_blocks;     // debouncer total at the last sample
 	bool review_prompted;          // persisted, shown once ever
@@ -100,8 +98,7 @@ static AppState g_app = {0};
 #define REVIEW_URL L"ms-windows-store://review/?ProductId=9PD5WFXK17TT"
 #define SUPPORT_ISSUES_URL L"https://github.com/matreshka15/MouseFix/issues"
 #define SUPPORT_EMAIL_URL L"mailto:matreshka999@icloud.com?subject=MouseFix%20support"
-#define STORE_LICENSE_FULL_RECHECK_MS (6ull * 60ull * 60ull * 1000ull)
-#define LICENSE_QUERY_TIMEOUT_MS 15000
+#define LICENSE_STARTUP_QUERY_TIMEOUT_MS 15000
 
 // Function declarations
 static LRESULT CALLBACK WindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -334,10 +331,12 @@ static void ShutdownApp(void)
 		}
 	}
 
-	// Stop the deferred-release timer, the tray retry timer and the review re-check
+	// Stop the deferred-release timer, the tray retry timer, the startup
+	// license timeout and the review re-check
 	KillTimer(g_app.hWnd, 1);
 	g_app.release_timer_active = false;
 	KillTimer(g_app.hWnd, 2);
+	KillTimer(g_app.hWnd, 3);
 
 	// Persist the cumulative block count and any review/trial flags. Only on a
 	// fully-initialized run: a failed setup must not clobber saved settings.
@@ -880,6 +879,13 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		{
 			EnsureTrayIcon(false);
 		}
+		else if (wParam == 3 && g_app.license_pending)
+		{
+			/* Store never answered: stop blocking the UI. The state stays
+			   UNKNOWN (fail-open full); a late result may still update it. */
+			g_app.license_pending = false;
+			KillTimer(hWnd, 3);
+		}
 		return 0;
 
 	case WM_NOTIFYICON:
@@ -906,7 +912,7 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 
 	case WM_MOUSEFIX_LICENSE:
 		{
-			StoreLicenseState previous = g_app.license.state;
+			KillTimer(g_app.hWnd, 3);
 			g_app.license.state = (StoreLicenseState)wParam;
 			g_app.license.days_remaining = (int)lParam;
 			g_app.license_pending = false;
@@ -933,13 +939,6 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			{
 				if (g_app.license.state == STORE_LICENSE_UNKNOWN)
 					OutputDebugStringW(L"MouseFix: Store license unavailable, running as full version.\n");
-				if (store_license_purchase_completed(previous, g_app.license.state))
-				{
-					tray_icon_show_balloon(&g_app.tray_icon,
-										   loc_str(LOC_PURCHASE_CONFIRMED_TITLE),
-										   loc_str(LOC_PURCHASE_CONFIRMED_TEXT),
-										   NIIF_INFO, 8000);
-				}
 				// Full, trial, or unknown all keep filtering; check the review
 				// trigger now that the trial state is known.
 				MaybeShowReviewPrompt();
@@ -1112,41 +1111,23 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 // Show context menu
 static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 {
-	RequestLicenseQuery();
+	/* The Store license is read once at startup (see RequestLicenseQuery at init).
+	   Do not re-query here: a per-open Store call was the 0xC0000005 crash path. */
 	SetForegroundWindow(hWnd);
 	context_menu_show(&g_app.context_menu, hWnd, x, y, &g_app.debounce, &g_app.license);
 }
 
-// Read the license outside the UI thread. Repeated menu opens while one query
-// is running do not create more threads.
+// Read the license outside the UI thread, once at startup. A Store call that
+// never answers gives up after LICENSE_STARTUP_QUERY_TIMEOUT_MS so it cannot
+// block the review prompt forever.
 static void RequestLicenseQuery(void)
 {
 	if (g_app.license_pending)
-	{
-		int64_t pending_now = (int64_t)GetTickCount64();
-		if (pending_now - g_app.license_query_started_ms < LICENSE_QUERY_TIMEOUT_MS)
-			return;                 /* a live query is in flight */
-		g_app.license_pending = false;  /* stale: let a new attempt start */
-	}
-
-	int64_t now = (int64_t)GetTickCount64();
-	if (!store_license_should_query(g_app.license.state, now,
-									g_app.license_last_query_ms, STORE_LICENSE_FULL_RECHECK_MS))
 		return;
 
-	// Reuse the slot only after the previous worker has actually exited.
-	if (g_app.license_thread)
-	{
-		DWORD wait = WaitForSingleObject(g_app.license_thread, 0);
-		if (wait == WAIT_TIMEOUT)
-			return;
-		CloseHandle(g_app.license_thread);
-		g_app.license_thread = NULL;
-	}
-
 	g_app.license_pending = true;
-	g_app.license_last_query_ms = now;
-	g_app.license_query_started_ms = now;
+	SetTimer(g_app.hWnd, 3, LICENSE_STARTUP_QUERY_TIMEOUT_MS, NULL);
+
 	HANDLE worker = CreateThread(NULL, 0, LicenseQueryThread, NULL, 0, NULL);
 	if (worker)
 	{
@@ -1154,8 +1135,7 @@ static void RequestLicenseQuery(void)
 		return;
 	}
 
-	// A failed query is the existing fail-open path: keep filtering and let
-	// the next menu open try again.
+	// A failed query is the existing fail-open path: keep filtering.
 	g_app.license_pending = false;
 	g_app.license.state = STORE_LICENSE_UNKNOWN;
 	g_app.license.days_remaining = 0;

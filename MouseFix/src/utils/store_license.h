@@ -40,22 +40,14 @@ static inline StoreLicenseState store_license_resolve(bool query_ok, bool is_act
 	return store_license_map(is_active, is_trial);
 }
 
-/* A FULL license is good until something revokes it, so re-check it rarely.
-   UNKNOWN/TRIAL/EXPIRED can change at any moment (a purchase, a trial end),
-   so always ask again. */
-static inline bool store_license_should_query(StoreLicenseState state,
-                                              int64_t now_ms, int64_t last_query_ms,
-                                              int64_t recheck_ms)
+/* The Store license is read once at startup. If the single query has not
+   answered within the timeout, the app stops waiting for it: the state stays
+   UNKNOWN (fail-open full) and a late result may still replace it. */
+static inline bool store_license_startup_query_expired(uint64_t now_ms,
+                                                       uint64_t started_ms,
+                                                       uint64_t timeout_ms)
 {
-	if (state != STORE_LICENSE_FULL)
-		return true;
-	return (now_ms - last_query_ms) >= recheck_ms;
-}
-
-/* Only this transition means a user bought while the app was already open. */
-static inline bool store_license_purchase_completed(StoreLicenseState previous, StoreLicenseState current)
-{
-	return previous == STORE_LICENSE_EXPIRED && current == STORE_LICENSE_FULL;
+	return (now_ms - started_ms) >= timeout_ms;
 }
 
 #ifdef __cplusplus

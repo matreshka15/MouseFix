@@ -55,16 +55,15 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"Trial: %d days left · Buy full version",
     L"Trial ended · Buy full version",
     L"MouseFix trial ended",
-    L"Your trial has ended. After buying, click the tray icon again. MouseFix will check your purchase and resume filtering.",
+    L"Your trial has ended. Buy in the Microsoft Store, then restart MouseFix to resume filtering.",
     L"Has MouseFix helped?",
     L"If it has stopped the false clicks, would you leave a Store review?",
     L"Rate now",
     L"No thanks",
-    L"Purchase confirmed",
-    L"MouseFix is filtering again. No restart needed.",
     L"Couldn't save your settings. Your change works for now, but it may be lost when you restart MouseFix. Error: %lu",
     L"Some settings couldn't be read",
     L"MouseFix started with defaults for this session.",
+    L"Restart MouseFix after buying",
 };
 
 static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
@@ -124,11 +123,10 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"如果它帮你挡住了误双击，愿意在商店留个评价吗？",
     L"去评价",
     L"不用了，谢谢",
-    L"购买已生效",
-    L"MouseFix 已恢复过滤，不用重启。",
     L"设置没存上。这次调整现在有效，但重启后可能丢。错误码：%lu",
     L"有些设置没读出来",
     L"这次先按默认值运行。",
+    L"购买后重启 MouseFix 生效",
 };
 
 /* Compile-time check that both tables cover every LocId. */

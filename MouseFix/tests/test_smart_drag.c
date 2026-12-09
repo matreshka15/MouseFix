@@ -480,16 +480,12 @@ int main(void)
     CHECK(store_license_resolve(true, false, true) == STORE_LICENSE_EXPIRED, "Inactive trial still EXPIRED");
     CHECK(store_license_resolve(false, true, false) == STORE_LICENSE_UNKNOWN, "Failed query maps to UNKNOWN");
 
-    /* Test 17b: only an expired-to-full transition announces a purchase. */
-    TEST("Store license purchase transition");
-    CHECK(store_license_purchase_completed(STORE_LICENSE_EXPIRED, STORE_LICENSE_FULL),
-          "expired to full means purchase completed");
-    CHECK(!store_license_purchase_completed(STORE_LICENSE_EXPIRED, STORE_LICENSE_UNKNOWN),
-          "unknown query does not announce a purchase");
-    CHECK(!store_license_purchase_completed(STORE_LICENSE_TRIAL, STORE_LICENSE_FULL),
-          "trial to full needs no resume announcement");
-    CHECK(!store_license_purchase_completed(STORE_LICENSE_FULL, STORE_LICENSE_FULL),
-          "repeated full state is not a new purchase");
+    /* Startup license query gives up after the timeout so a hung Store call
+       cannot keep the review prompt blocked forever. */
+    TEST("Startup license query times out");
+    CHECK(!store_license_startup_query_expired(14999, 0, 15000), "not expired before 15s");
+    CHECK(store_license_startup_query_expired(15000, 0, 15000), "expired at 15s");
+    CHECK(store_license_startup_query_expired(20000, 5000, 15000), "expired after 15s");
 
     /* Test 18: Review trigger - block count threshold. */
     TEST("Review trigger: 199 blocks no, 200 blocks yes");
@@ -1919,21 +1915,6 @@ int main(void)
         CHECK(m.notify_data.uVersion == NOTIFYICON_VERSION_4,
               "balloon must not overwrite uVersion with the timeout");
         CHECK(g_last_nim == NIM_MODIFY, "balloon sends NIM_MODIFY");
-    }
-
-    TEST("License query is throttled once FULL");
-    {
-        const int64_t H = 6 * 60 * 60 * 1000;
-        CHECK(store_license_should_query(STORE_LICENSE_FULL, 1000, 0, H) == false,
-              "FULL does not re-query within the interval");
-        CHECK(store_license_should_query(STORE_LICENSE_FULL, H + 1, 0, H) == true,
-              "FULL re-queries after the interval");
-        CHECK(store_license_should_query(STORE_LICENSE_UNKNOWN, 1, 0, H) == true,
-              "UNKNOWN always queries");
-        CHECK(store_license_should_query(STORE_LICENSE_TRIAL, 1, 0, H) == true,
-              "TRIAL always queries");
-        CHECK(store_license_should_query(STORE_LICENSE_EXPIRED, 1, 0, H) == true,
-              "EXPIRED always queries");
     }
 
     /* Summary */
