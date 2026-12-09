@@ -488,18 +488,96 @@ int main(void)
     CHECK(!manager.buttons[MOUSE_BUTTON_RIGHT].isMonitored, "Button disabled");
     debounce_set_monitored(&manager, MOUSE_BUTTON_RIGHT, true);
 
-    /* Test 15: SendInput failure resets the button state */
+    /* Test 15: SendInput failure resets the buttons and compensates each one */
     TEST("SendInput failure resets the button state");
     debounce_reset_statistics(&manager);
+    clear_queue(&manager);
     manager.send_input = stub_send_fail;
     manager.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
-    INPUT in = {0};
-    in.type = INPUT_MOUSE;
-    in.mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    MouseButton btn = MOUSE_BUTTON_LEFT;
-    debounce_inject_events(&manager, &in, &btn, 1);
-    CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "Failed injection resets button to IDLE");
+    manager.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_PRESSED;
+    DebounceInjectEntry failed[2];
+    memset(failed, 0, sizeof(failed));
+    failed[0].button = MOUSE_BUTTON_LEFT;
+    failed[0].kind = DEBOUNCE_INJECT_NORMAL;
+    failed[0].input.type = INPUT_MOUSE;
+    failed[0].input.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    failed[1].button = MOUSE_BUTTON_RIGHT;
+    failed[1].kind = DEBOUNCE_INJECT_NORMAL;
+    failed[1].input.type = INPUT_MOUSE;
+    failed[1].input.mi.dwFlags = MOUSEEVENTF_RIGHTUP;
+    CHECK(!debounce_inject_events(&manager, failed, 2), "Failed injection returns false");
+    CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE &&
+          manager.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE,
+          "Failed injection resets button to IDLE");
+    CHECK(manager.inject_count == 2 &&
+          manager.inject_queue[0].kind == DEBOUNCE_INJECT_NORMAL &&
+          manager.inject_queue[1].kind == DEBOUNCE_INJECT_NORMAL &&
+          manager.inject_queue[0].button == MOUSE_BUTTON_LEFT &&
+          manager.inject_queue[1].button == MOUSE_BUTTON_RIGHT,
+          "one compensating UP per affected button");
     manager.send_input = NULL;
+    clear_queue(&manager);
+
+    /* A refused compensation is dropped, not retried: the state reset still
+       happens, so the software agrees with an OS that saw no release. */
+    TEST("A refused compensation only resets the button");
+    {
+        clear_queue(&manager);
+        manager.inject_count = DEBOUNCE_INJECT_QUEUE_CAP;
+        manager.droppedBatches = 0;
+        manager.buttons[MOUSE_BUTTON_MIDDLE].state = BTN_STATE_PRESSED;
+        DebounceInjectEntry full[1];
+        memset(full, 0, sizeof(full));
+        full[0].button = MOUSE_BUTTON_MIDDLE;
+        full[0].kind = DEBOUNCE_INJECT_NORMAL;
+        full[0].input.type = INPUT_MOUSE;
+        full[0].input.mi.dwFlags = MOUSEEVENTF_MIDDLEUP;
+        manager.send_input = stub_send_fail;
+        CHECK(!debounce_inject_events(&manager, full, 1),
+              "the injection fails with a full queue");
+        CHECK(manager.buttons[MOUSE_BUTTON_MIDDLE].state == BTN_STATE_IDLE,
+              "the button is reset even when the compensation cannot be queued");
+        CHECK(manager.inject_count == DEBOUNCE_INJECT_QUEUE_CAP,
+              "no compensation is forced into a full queue");
+        CHECK(manager.droppedBatches == 1, "the refused compensation counts as dropped");
+        manager.send_input = NULL;
+        clear_queue(&manager);
+    }
+
+    /* A failed replay batch is one button's batch: the replayed press never
+       reached the target, so the button is reset and compensated once even
+       though the batch carries two entries for it. */
+    TEST("A failed replay batch compensates once");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "replay failure init");
+        clear_queue(&m);
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
+        m.buttons[MOUSE_BUTTON_LEFT].replayInflight = true;
+        m.buttons[MOUSE_BUTTON_LEFT].upGated = true;
+        DebounceInjectEntry replay[2];
+        memset(replay, 0, sizeof(replay));
+        replay[0].button = MOUSE_BUTTON_LEFT;
+        replay[0].kind = DEBOUNCE_INJECT_NORMAL;
+        replay[0].input.type = INPUT_MOUSE;
+        replay[0].input.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        replay[1].button = MOUSE_BUTTON_LEFT;
+        replay[1].kind = DEBOUNCE_INJECT_REPLAY_END;
+        replay[1].input.type = INPUT_MOUSE;
+        replay[1].input.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        m.send_input = stub_send_fail;
+        CHECK(!debounce_inject_events(&m, replay, 2), "the replay send fails");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE &&
+              !m.buttons[MOUSE_BUTTON_LEFT].replayInflight &&
+              !m.buttons[MOUSE_BUTTON_LEFT].upGated,
+              "the failed replay resets the button");
+        CHECK(m.inject_count == 1 && m.inject_queue[0].kind == DEBOUNCE_INJECT_NORMAL,
+              "the failed replay queues one compensating UP");
+        debounce_complete_injection(&m, replay, 2, false);
+        CHECK(m.inject_count == 1, "the replay completion adds no second UP");
+        m.send_input = NULL;
+        debounce_cleanup(&m);
+    }
 
     /* Test 16: cleanup then flush/has-pending must not crash. This is the
        shutdown-after-failed-init path: InitializeApp failed, debounce_cleanup
@@ -2335,6 +2413,152 @@ int main(void)
         CHECK(!m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued &&
               m.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE,
               "lost-input recovery clears the gate and the state");
+        debounce_cleanup(&m);
+    }
+
+    /* Task 9: an injected batch the OS refused dropped every event in it, so
+       the target can be left holding a button whose release was swallowed.
+       The failure path queues exactly one compensating UP and resets the
+       button. The batch must present the generation Task 8 stamped on the
+       gate, or the completion is stale and does nothing. */
+    TEST("A failed injection compensates the swallowed release");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "compensation init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 7000000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 7000000 - 151000;
+        debounce_check_deferred_releases(&m);     /* queue the release */
+        m.inject_count = 0;                       /* the worker took the batch */
+        DebounceInjectEntry batch[1];
+        memset(batch, 0, sizeof(batch));
+        batch[0].button = MOUSE_BUTTON_LEFT;
+        batch[0].kind = DEBOUNCE_INJECT_PENDING_RELEASE;
+        batch[0].release_serial = m.buttons[MOUSE_BUTTON_LEFT].releaseSerial;
+        debounce_complete_injection(&m, batch, 1, false);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "button reset after failure");
+        CHECK(m.inject_count == 1 && m.inject_queue[0].kind == DEBOUNCE_INJECT_NORMAL,
+              "one compensating UP is queued");
+        CHECK(m.inject_count == 1 &&
+              m.inject_queue[0].input.mi.dwFlags == MOUSEEVENTF_LEFTUP,
+              "the compensation is an UP for the failed button");
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "the failed gate is cleared");
+        /* The same failed batch cannot compensate twice: the gate is spent and
+           the generation already moved on. */
+        debounce_complete_injection(&m, batch, 1, false);
+        CHECK(m.inject_count == 1, "the failed batch is compensated only once");
+        debounce_cleanup(&m);
+    }
+
+    TEST("A stale failed release cannot clear a newer gate");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "stale failure init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 9500000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 9500000 - 151000;
+        debounce_check_deferred_releases(&m);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "first gate queued");
+        CHECK(m.inject_count == 1, "first release queued");
+        DebounceInjectEntry stale;
+        memset(&stale, 0, sizeof(stale));
+        stale = m.inject_queue[0];
+        CHECK(stale.release_serial == 1, "first gate is generation 1");
+
+        /* The worker took the batch and its SendInput is still out when a
+           forced reset (session-unlock recovery) aborts the gate. */
+        clear_queue(&m);
+        debounce_recover_from_lost_input(&m);
+        clear_queue(&m); /* the worker takes the recovery batch too */
+
+        /* A new confirm window queues its own release while that SendInput is
+           still outstanding, so it carries a newer generation. */
+        m.test_time_us += 200000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = m.test_time_us - 151000;
+        debounce_check_deferred_releases(&m);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "second gate queued");
+        CHECK(m.inject_count == 1, "new release queued");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseSerial != stale.release_serial,
+              "the new gate has a newer generation");
+
+        debounce_complete_injection(&m, &stale, 1, false);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued,
+              "the stale failure leaves the new gate held");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+              "the stale failure leaves the new confirm window");
+        CHECK(m.inject_count == 1, "the stale failure queues no compensating UP");
+
+        /* The send path must be just as stale-safe: a refused stale batch
+           leaves the newer gate and the state alone and queues nothing. */
+        m.send_input = stub_send_fail;
+        CHECK(!debounce_inject_events(&m, &stale, 1), "the stale batch send fails");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued,
+              "the stale failed batch leaves the new gate held");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+              "the stale failed batch leaves the new confirm window");
+        CHECK(m.inject_count == 1, "the stale failed batch queues no compensating UP");
+        m.send_input = NULL;
+
+        /* The current gate failing does compensate and resets the button. */
+        DebounceInjectEntry current;
+        memset(&current, 0, sizeof(current));
+        current = m.inject_queue[0];
+        debounce_complete_injection(&m, &current, 1, false);
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].releaseQueued,
+              "the current failure clears the gate");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "the current failure resets the button");
+        CHECK(m.inject_count == 2 && m.inject_queue[1].kind == DEBOUNCE_INJECT_NORMAL,
+              "the current failure queues one compensating UP");
+        debounce_cleanup(&m);
+    }
+
+    /* The worker calls the send path and then the completion path with the
+       same batch. A failure must compensate once, not once per path, and a
+       compensation that itself fails must not compensate again: SendInput
+       stays refused while an elevated window is foreground. */
+    TEST("A failed worker batch is compensated exactly once");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "worker failure init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 7500000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 7500000 - 151000;
+        debounce_check_deferred_releases(&m);
+        CHECK(m.inject_count == 1, "release queued");
+        CHECK(m.inject_queue[0].kind == DEBOUNCE_INJECT_PENDING_RELEASE,
+              "queued entry is the gated release");
+
+        DebounceInjectEntry batch[1];
+        memset(batch, 0, sizeof(batch));
+        batch[0] = m.inject_queue[0];
+        m.inject_count = 0; /* the worker drains the whole queue */
+        m.send_input = stub_send_fail;
+        CHECK(!debounce_inject_events(&m, batch, 1), "the worker's send fails");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "the failed send resets the button");
+        CHECK(m.inject_count == 1 && m.inject_queue[0].kind == DEBOUNCE_INJECT_NORMAL,
+              "the failed send queues one compensating UP");
+        debounce_complete_injection(&m, batch, 1, false);
+        CHECK(m.inject_count == 1, "the completion adds no second UP");
+
+        DebounceInjectEntry compensation[1];
+        memset(compensation, 0, sizeof(compensation));
+        compensation[0] = m.inject_queue[0];
+        m.inject_count = 0; /* the worker drains the compensation */
+        CHECK(!debounce_inject_events(&m, compensation, 1),
+              "the compensation send fails too");
+        CHECK(m.inject_count == 0, "a failed compensation is not queued again");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "the button stays reset after the failed compensation");
+        m.send_input = NULL;
         debounce_cleanup(&m);
     }
 

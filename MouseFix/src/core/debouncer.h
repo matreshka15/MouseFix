@@ -111,6 +111,10 @@ typedef struct
     /* Generation of the gate this entry confirms; meaningful for
        DEBOUNCE_INJECT_PENDING_RELEASE and 0 for every other kind. */
     uint32_t release_serial;
+    /* This entry is the compensating UP queued after a failed batch. A failed
+       compensation is not compensated again: SendInput stays refused while an
+       elevated window is foreground, so retrying would feed itself. */
+    bool compensation;
 } DebounceInjectEntry;
 
 /* One button's settings, read under the manager lock. The UI and the
@@ -186,7 +190,12 @@ bool debounce_has_pending_releases(DebounceManager *manager);
 /* True while any button is mid-gesture: not IDLE, or holding a gated release
    or a replay. The review prompt waits for false so it never interrupts. */
 bool debounce_any_button_active(DebounceManager *manager);
-bool debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count);
+/* Send one queued batch. On failure it resets every affected button and
+   queues one compensating UP per button so the target cannot be left holding
+   a button whose release was swallowed. A PENDING_RELEASE entry whose
+   generation is no longer current is stale and is left alone, and a
+   compensation entry is never compensated again (no retry loop). */
+bool debounce_inject_events(DebounceManager *manager, const DebounceInjectEntry *batch, int count);
 /* Finish one injected batch: the worker and the unit tests share this so both
    apply the same replay-inflight, queued-release-gate and failure-reset
    rules. Takes the lock. */

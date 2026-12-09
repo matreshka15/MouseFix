@@ -187,6 +187,100 @@ static void complete_gated_release_locked(DebounceManager *manager, MouseButton 
     }
 }
 
+/* Queue the one compensating UP for a button whose injected batch failed.
+   Called with manager->cs held; this only takes inject_cs, the same nesting
+   as every other enqueue. The entry is tagged so a failed compensation is not
+   compensated again: SendInput keeps being refused while an elevated window
+   is foreground, so retrying would feed itself forever. If the queue refuses
+   the entry the button stays reset and the UP is dropped, not retried. */
+static void queue_compensation_locked(DebounceManager *manager, MouseButton button)
+{
+    DWORD flags, mouse_data;
+    if (!get_button_up(button, &flags, &mouse_data))
+        return;
+
+    /* The unit tests have no worker thread; they read the queue directly. */
+    if (!manager->inject_thread && !MOUSEFIX_TESTING)
+    {
+        manager->droppedBatches++;
+        return;
+    }
+
+    EnterCriticalSection(&manager->inject_cs);
+    if (manager->inject_count < DEBOUNCE_INJECT_QUEUE_CAP)
+    {
+        DebounceInjectEntry *entry = &manager->inject_queue[manager->inject_count];
+        fill_mouse_input(&entry->input, flags, mouse_data);
+        entry->button = button;
+        entry->kind = DEBOUNCE_INJECT_NORMAL;
+        entry->release_serial = 0;
+        entry->compensation = true;
+        manager->inject_count++;
+
+        if (manager->inject_event && !SetEvent(manager->inject_event))
+        {
+            manager->inject_count--;
+            manager->droppedBatches++;
+        }
+    }
+    else
+    {
+        manager->droppedBatches++;
+    }
+    LeaveCriticalSection(&manager->inject_cs);
+}
+
+/* The OS never saw the failed batch: reset the button and queue exactly one
+   compensating UP. Called with manager->cs held. */
+static void compensate_button_locked(DebounceManager *manager, MouseButton button)
+{
+    ButtonDebounceData *data = &manager->buttons[button];
+    data->state = BTN_STATE_IDLE;
+    data->releaseWasDrag = false;
+    data->replayInflight = false;
+    data->upGated = false;
+    if (data->releaseQueued)
+    {
+        /* The failed release is spent and this reset ends its window; bump the
+           generation so a late confirmation for it cannot clear a newer one. */
+        data->releaseQueued = false;
+        data->releaseSerial++;
+    }
+    queue_compensation_locked(manager, button);
+}
+
+/* Apply a failed batch. Every button the batch touched is reset and gets one
+   compensating UP, except:
+   - a PENDING_RELEASE entry whose generation is not the current gate, or a
+     REPLAY_END entry whose replay already ended, was superseded by a forced
+     reset or a newer gesture, so touching it would stomp the newer window;
+   - an entry tagged `compensation` already is the UP for its button; a failed
+     compensation must not compensate itself.
+   Called with manager->cs held. */
+static void compensate_failed_batch_locked(DebounceManager *manager, const DebounceInjectEntry *batch, int count)
+{
+    bool compensated[MOUSE_BUTTON_COUNT] = {false};
+
+    for (int i = 0; i < count; i++)
+    {
+        MouseButton button = batch[i].button;
+        if (button < 0 || button >= MOUSE_BUTTON_COUNT)
+            continue;
+        if (batch[i].compensation || compensated[button])
+            continue;
+
+        ButtonDebounceData *data = &manager->buttons[button];
+        if (batch[i].kind == DEBOUNCE_INJECT_PENDING_RELEASE &&
+            (!data->releaseQueued || batch[i].release_serial != data->releaseSerial))
+            continue;
+        if (batch[i].kind == DEBOUNCE_INJECT_REPLAY_END && !data->replayInflight)
+            continue;
+
+        compensated[button] = true;
+        compensate_button_locked(manager, button);
+    }
+}
+
 /* Injection worker. SendInput is only ever called here (or via the shutdown
    flush, once the hook is off), because calling it from inside the low-level
    hook callback blocks the input queue and freezes the mouse until the
@@ -213,14 +307,7 @@ static DWORD WINAPI debounce_injection_thread(LPVOID param)
 
         if (count > 0)
         {
-            INPUT inputs[DEBOUNCE_INJECT_QUEUE_CAP];
-            MouseButton buttons[DEBOUNCE_INJECT_QUEUE_CAP];
-            for (int i = 0; i < count; i++)
-            {
-                inputs[i] = batch[i].input;
-                buttons[i] = batch[i].button;
-            }
-            bool ok = debounce_inject_events(manager, inputs, buttons, count);
+            bool ok = debounce_inject_events(manager, batch, count);
 
             /* The replay is on the wire now, so a physical up that was held
                back may finally go out. A failed send means the target never
@@ -234,44 +321,42 @@ static DWORD WINAPI debounce_injection_thread(LPVOID param)
 }
 
 /* Send one batch and, if the injection is refused (UIPI blocks a foreground
-   elevated window, or SendInput simply fails), reset the affected buttons to
-   IDLE. The OS never saw the events, so leaving a stale PRESSED or CONFIRMING
-   state behind would make the software disagree with reality. */
-bool debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count)
+   elevated window, or SendInput simply fails), reset the affected buttons and
+   queue one compensating UP each: the OS never saw the events, so leaving a
+   stale PRESSED or CONFIRMING state behind would make the software disagree
+   with reality and the target could keep a button held. A stale entry (see
+   compensate_failed_batch_locked) is a no-op. */
+bool debounce_inject_events(DebounceManager *manager, const DebounceInjectEntry *batch, int count)
 {
-    if (!manager || !inputs || count <= 0)
+    if (!manager || !batch || count <= 0 || count > DEBOUNCE_INJECT_QUEUE_CAP)
         return false;
 
-    UINT sent = manager->send_input
-        ? manager->send_input((UINT)count, (LPINPUT)inputs, sizeof(INPUT))
-        : SendInput((UINT)count, (LPINPUT)inputs, sizeof(INPUT));
+    INPUT inputs[DEBOUNCE_INJECT_QUEUE_CAP];
+    for (int i = 0; i < count; i++)
+        inputs[i] = batch[i].input;
 
-    bool ok = (sent == (UINT)count);
-    if (!ok)
-    {
-        EnterCriticalSection(&manager->cs);
-        for (int i = 0; i < count; i++)
-        {
-            if (buttons && buttons[i] >= 0 && buttons[i] < MOUSE_BUTTON_COUNT)
-            {
-                manager->buttons[buttons[i]].state = BTN_STATE_IDLE;
-                manager->buttons[buttons[i]].releaseWasDrag = false;
-                manager->buttons[buttons[i]].replayInflight = false;
-                manager->buttons[buttons[i]].upGated = false;
-            }
-        }
-        LeaveCriticalSection(&manager->cs);
-    }
-    return ok;
+    UINT sent = manager->send_input
+        ? manager->send_input((UINT)count, inputs, sizeof(INPUT))
+        : SendInput((UINT)count, inputs, sizeof(INPUT));
+
+    if (sent == (UINT)count)
+        return true;
+
+    EnterCriticalSection(&manager->cs);
+    compensate_failed_batch_locked(manager, batch, count);
+    LeaveCriticalSection(&manager->cs);
+    return false;
 }
 
 /* Apply the worker's outcome for one injected batch. Ending a replay clears
-   the in-flight flag, which lets a held-back physical up go out; a failed
-   send resets the button because the target never saw the replayed press.
-   A confirmed held-back release clears the gate: the button returns to IDLE
-   only if it still holds its confirm window. A press that arrived meanwhile
-   has already moved the state to PRESSED and the replay gate owns it now, so
-   resetting here would make the software disagree with the target.
+   the in-flight flag, which lets a held-back physical up go out. A confirmed
+   held-back release clears the gate: the button returns to IDLE only if it
+   still holds its confirm window. A press that arrived meanwhile has already
+   moved the state to PRESSED and the replay gate owns it now, so resetting on
+   success would make the software disagree with the target.
+   A failed batch never reached the target: the affected buttons are reset and
+   get the same exactly-one compensating UP as the send path, and a stale
+   entry is a no-op so it cannot stomp a newer window.
    The unit tests call this directly to exercise the completion path without
    a worker thread. */
 void debounce_complete_injection(DebounceManager *manager, const DebounceInjectEntry *batch, int count, bool ok)
@@ -290,24 +375,30 @@ void debounce_complete_injection(DebounceManager *manager, const DebounceInjectE
         if (batch[i].kind == DEBOUNCE_INJECT_PENDING_RELEASE)
         {
             /* A forced reset (recovery, config change, watchdog) bumps the
-               generation, so a confirmation for an aborted gate must be a
+               generation, so a completion for an aborted gate must be a
                no-op: it neither clears the newer gate nor resets the state
                the newer confirm window owns. */
-            if (button->releaseQueued &&
-                batch[i].release_serial == button->releaseSerial)
+            if (!button->releaseQueued ||
+                batch[i].release_serial != button->releaseSerial)
+                continue;
+
+            if (!ok)
             {
-                /* The queued release is on the wire (or failed; the
-                   compensation for a failed one is added separately). The
-                   gate is spent, but only a button still holding its confirm
-                   window returns to IDLE: a press that arrived meanwhile has
-                   already moved the state to PRESSED and the replay gate owns
-                   it now. */
-                button->releaseQueued = false;
-                if (button->state == BTN_STATE_CONFIRMING)
-                {
-                    button->state = BTN_STATE_IDLE;
-                    button->releaseWasDrag = false;
-                }
+                /* The release never reached the target: reset the button and
+                   queue its one compensating UP. */
+                compensate_button_locked(manager, batch[i].button);
+                continue;
+            }
+
+            /* The queued release is on the wire. The gate is spent, but only
+               a button still holding its confirm window returns to IDLE: a
+               press that arrived meanwhile has already moved the state to
+               PRESSED and the replay gate owns it now. */
+            button->releaseQueued = false;
+            if (button->state == BTN_STATE_CONFIRMING)
+            {
+                button->state = BTN_STATE_IDLE;
+                button->releaseWasDrag = false;
             }
             continue;
         }
@@ -315,13 +406,12 @@ void debounce_complete_injection(DebounceManager *manager, const DebounceInjectE
         if (batch[i].kind != DEBOUNCE_INJECT_REPLAY_END)
             continue;
 
+        /* A replay that already ended was superseded (a forced reset or a
+           newer replay); completing it must not reset the current gesture. */
+        bool was_inflight = button->replayInflight;
         button->replayInflight = false;
-        if (!ok)
-        {
-            button->upGated = false;
-            button->state = BTN_STATE_IDLE;
-            button->releaseWasDrag = false;
-        }
+        if (!ok && was_inflight)
+            compensate_button_locked(manager, batch[i].button);
     }
     LeaveCriticalSection(&manager->cs);
 }
@@ -360,6 +450,7 @@ static bool debounce_enqueue_inputs(DebounceManager *manager, const INPUT *input
                 kinds ? kinds[i] : DEBOUNCE_INJECT_NORMAL;
             manager->inject_queue[start + i].release_serial =
                 serials ? serials[i] : 0;
+            manager->inject_queue[start + i].compensation = false;
         }
         manager->inject_count = start + count;
 
@@ -395,10 +486,12 @@ static bool debounce_enqueue_replay(DebounceManager *manager, MouseButton button
         manager->inject_queue[base].button = button;
         manager->inject_queue[base].kind = DEBOUNCE_INJECT_NORMAL;
         manager->inject_queue[base].release_serial = 0;
+        manager->inject_queue[base].compensation = false;
         manager->inject_queue[base + 1].input = inputs[1];
         manager->inject_queue[base + 1].button = button;
         manager->inject_queue[base + 1].kind = DEBOUNCE_INJECT_REPLAY_END;
         manager->inject_queue[base + 1].release_serial = 0;
+        manager->inject_queue[base + 1].compensation = false;
         manager->inject_count = base + 2;
 
         if (!manager->inject_event || SetEvent(manager->inject_event))
@@ -498,20 +591,21 @@ void debounce_flush_all_ups(DebounceManager *manager)
     if (!manager || !manager->cs_ready)
         return;
 
-    INPUT inputs[MOUSE_BUTTON_COUNT];
-    MouseButton buttons[MOUSE_BUTTON_COUNT];
+    DebounceInjectEntry batch[MOUSE_BUTTON_COUNT];
+    memset(batch, 0, sizeof(batch));
     int count = 0;
     for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
     {
         DWORD flags, mouse_data;
         if (get_button_up((MouseButton)i, &flags, &mouse_data))
         {
-            fill_mouse_input(&inputs[count], flags, mouse_data);
-            buttons[count] = (MouseButton)i;
+            fill_mouse_input(&batch[count].input, flags, mouse_data);
+            batch[count].button = (MouseButton)i;
+            batch[count].kind = DEBOUNCE_INJECT_NORMAL;
             count++;
         }
     }
-    debounce_inject_events(manager, inputs, buttons, count);
+    debounce_inject_events(manager, batch, count);
 
     /* The flush just released every button directly, so no queued release is
        owed to the target any more. Cancel every gate and invalidate the
