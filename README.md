@@ -37,7 +37,7 @@ There's nothing to set up after install. It sits in the system tray and stays ou
 
 Everyday clicks feel instant.
 
-Drag protection is the one exception. When you release a drag, it can take up to 150 ms to register, and that delay is how MouseFix tells a drag from a bounce. It's on for the left button by default.
+Drag protection is the one exception. When you release a drag, it can take 150–165 ms to register, and that delay is how MouseFix tells a drag from a bounce. It's on for the left button by default.
 
 ## Install
 
