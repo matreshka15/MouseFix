@@ -1989,6 +1989,174 @@ int main(void)
         debounce_cleanup(&m);
     }
 
+    /* Characterization: the wheel filter compares direction, not magnitude,
+       and only inside the wheel threshold (default 30 ms). */
+    TEST("Wheel reversal inside the threshold is filtered");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "wheel reversal init");
+        uint64_t t = 5000000ULL; /* 5 s of uptime, far from the zeroed baseline */
+        MouseEvent wheel = {0};
+        wheel.button = MOUSE_BUTTON_WHEEL;
+        wheel.data = 120;
+
+        wheel.timestamp = t;
+        CHECK(!debounce_process_event(&m, &wheel), "first +120 passes with no direction baseline");
+
+        wheel.timestamp = t + 10000; /* 10 ms later, same direction */
+        CHECK(!debounce_process_event(&m, &wheel), "same-direction +120 inside the threshold passes");
+
+        wheel.data = -120;
+        wheel.timestamp = t + 30000; /* 20 ms after the previous notch: reversal */
+        CHECK(debounce_process_event(&m, &wheel), "-120 reversal 20 ms later is filtered");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 1, "the filtered reversal counts one block");
+
+        wheel.timestamp = t + 230000; /* 200 ms after the filtered reversal */
+        CHECK(!debounce_process_event(&m, &wheel), "the -120 passes once 200 ms have elapsed");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 1, "a passing notch counts no block");
+
+        wheel.data = 120;
+        wheel.timestamp = t + 430000; /* reversal, but 200 ms after the last notch */
+        CHECK(!debounce_process_event(&m, &wheel), "a reversal outside the threshold passes");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 1, "still one block in total");
+        debounce_cleanup(&m);
+    }
+
+    TEST("Wheel zero delta passes");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "wheel zero init");
+        MouseEvent wheel = {0};
+        wheel.button = MOUSE_BUTTON_WHEEL;
+        wheel.timestamp = 5000000;
+        wheel.data = 0;
+        CHECK(!debounce_process_event(&m, &wheel), "a zero delta passes");
+        CHECK(m.buttons[MOUSE_BUTTON_WHEEL].wheelDirection == 0, "a zero delta records no direction baseline");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 0, "a zero delta counts no block");
+        debounce_cleanup(&m);
+    }
+
+    /* Side buttons default to a 50 ms threshold and have no Smart Drag, so a
+       bounce pair is the plain BLOCKED path: both edges swallowed, one block. */
+    TEST("X1/X2 bounce is filtered");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "side-button init");
+        MouseButton side_buttons[2] = {MOUSE_BUTTON_X1, MOUSE_BUTTON_X2};
+        for (int i = 0; i < 2; i++)
+        {
+            MouseButton button = side_buttons[i];
+            char msg[128];
+            uint64_t t = (uint64_t)(i + 1) * 5000000ULL;
+
+            MouseEvent down = {0};
+            down.button = button;
+            down.timestamp = t;
+            down.is_down = true;
+            StringCchPrintfA(msg, ARRAYSIZE(msg), "%s first DOWN passes", debounce_get_button_name(button));
+            CHECK(!debounce_process_event(&m, &down), msg);
+
+            MouseEvent up = down;
+            up.is_down = false;
+            up.timestamp = t + 20000; /* 20 ms click */
+            StringCchPrintfA(msg, ARRAYSIZE(msg), "%s UP passes", debounce_get_button_name(button));
+            CHECK(!debounce_process_event(&m, &up), msg);
+
+            MouseEvent bounce_down = down;
+            bounce_down.timestamp = t + 40000; /* 20 ms after the UP, inside 50 ms */
+            StringCchPrintfA(msg, ARRAYSIZE(msg), "%s bounce DOWN is filtered", debounce_get_button_name(button));
+            CHECK(debounce_process_event(&m, &bounce_down), msg);
+
+            MouseEvent bounce_up = up;
+            bounce_up.timestamp = t + 60000;
+            StringCchPrintfA(msg, ARRAYSIZE(msg), "%s bounce UP is filtered", debounce_get_button_name(button));
+            CHECK(debounce_process_event(&m, &bounce_up), msg);
+
+            StringCchPrintfA(msg, ARRAYSIZE(msg), "%s bounce counts one block", debounce_get_button_name(button));
+            CHECK(debounce_get_button_blocks(&m, button) == 1, msg);
+
+            StringCchPrintfA(msg, ARRAYSIZE(msg), "%s is IDLE after the bounce", debounce_get_button_name(button));
+            CHECK(m.buttons[button].state == BTN_STATE_IDLE, msg);
+        }
+        debounce_cleanup(&m);
+    }
+
+    /* MouseFix's own replays and the harness's synthetic input carry
+       LLMHF_INJECTED, so nothing injected may re-enter the filter. */
+    TEST("Injected events are not filtered or counted");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "injected init");
+        MouseEvent physical_down = {0};
+        physical_down.button = MOUSE_BUTTON_LEFT;
+        physical_down.is_down = true;
+        physical_down.timestamp = 5000000;
+        CHECK(!debounce_process_event(&m, &physical_down), "physical DOWN passes");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED, "physical DOWN enters PRESSED");
+        uint32_t blocks_before = debounce_get_button_blocks(&m, MOUSE_BUTTON_LEFT);
+
+        MouseEvent injected_up = physical_down;
+        injected_up.is_down = false;
+        injected_up.timestamp = 6000000;
+        injected_up.is_injected = true;
+        CHECK(!debounce_process_event(&m, &injected_up), "injected UP returns false");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED, "injected UP leaves the state unchanged");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_LEFT) == blocks_before, "injected UP counts no block");
+
+        MouseEvent injected_down = physical_down;
+        injected_down.timestamp = 6000000;
+        injected_down.is_injected = true;
+        CHECK(!debounce_process_event(&m, &injected_down), "injected DOWN returns false");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED, "injected DOWN leaves the state unchanged");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_LEFT) == blocks_before, "injected DOWN counts no block");
+
+        MouseEvent wheel = {0};
+        wheel.button = MOUSE_BUTTON_WHEEL;
+        wheel.data = 120;
+        wheel.timestamp = 5000000;
+        CHECK(!debounce_process_event(&m, &wheel), "physical wheel +120 passes");
+        MouseEvent injected_wheel = wheel;
+        injected_wheel.data = -120;
+        injected_wheel.timestamp = 5010000; /* 10 ms later: a physical reversal would be filtered */
+        injected_wheel.is_injected = true;
+        CHECK(!debounce_process_event(&m, &injected_wheel), "injected wheel reversal returns false");
+        CHECK(m.buttons[MOUSE_BUTTON_WHEEL].wheelDirection == 1, "injected wheel leaves the direction baseline");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 0, "injected wheel counts no block");
+        debounce_cleanup(&m);
+    }
+
+    TEST("Mouse hook maps Windows messages to buttons");
+    {
+        MSLLHOOKSTRUCT hook_data;
+        memset(&hook_data, 0, sizeof(hook_data));
+
+        CHECK(mouse_hook_get_button(WM_LBUTTONDOWN, &hook_data) == MOUSE_BUTTON_LEFT,
+              "WM_LBUTTONDOWN maps to LEFT");
+        CHECK(mouse_hook_get_button(WM_LBUTTONUP, &hook_data) == MOUSE_BUTTON_LEFT,
+              "WM_LBUTTONUP maps to LEFT");
+        CHECK(mouse_hook_get_button(WM_RBUTTONDOWN, &hook_data) == MOUSE_BUTTON_RIGHT,
+              "WM_RBUTTONDOWN maps to RIGHT");
+        CHECK(mouse_hook_get_button(WM_MBUTTONUP, &hook_data) == MOUSE_BUTTON_MIDDLE,
+              "WM_MBUTTONUP maps to MIDDLE");
+
+        hook_data.mouseData = (DWORD)XBUTTON1 << 16;
+        CHECK(mouse_hook_get_button(WM_XBUTTONDOWN, &hook_data) == MOUSE_BUTTON_X1,
+              "WM_XBUTTONDOWN with XBUTTON1 maps to X1");
+        hook_data.mouseData = (DWORD)XBUTTON2 << 16;
+        CHECK(mouse_hook_get_button(WM_XBUTTONDOWN, &hook_data) == MOUSE_BUTTON_X2,
+              "WM_XBUTTONDOWN with XBUTTON2 maps to X2");
+
+        CHECK(mouse_hook_get_button(WM_MOUSEWHEEL, &hook_data) == MOUSE_BUTTON_WHEEL,
+              "WM_MOUSEWHEEL maps to WHEEL");
+        CHECK(mouse_hook_get_button(WM_MOUSEMOVE, &hook_data) == MOUSE_BUTTON_UNKNOWN,
+              "WM_MOUSEMOVE maps to UNKNOWN");
+
+        CHECK(mouse_hook_is_button_down(WM_LBUTTONDOWN), "a DOWN message reads as button-down");
+        CHECK(!mouse_hook_is_button_down(WM_LBUTTONUP), "a UP message is not button-down");
+        CHECK(!mouse_hook_is_button_down(WM_XBUTTONUP), "an X-button UP is not button-down");
+        CHECK(!mouse_hook_is_button_down(WM_MOUSEWHEEL), "a wheel message is not button-down");
+    }
+
     /* Summary */
     printf("\n================================================\n");
     printf("Result: %d/%d checks passed in %d tests", pass_count, check_count, test_count);

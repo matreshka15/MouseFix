@@ -38,4 +38,5 @@ __pycache__/
 *.tmp
 *.temp
 *.log
+MouseFix/tests/test_output.txt
 *.cache
