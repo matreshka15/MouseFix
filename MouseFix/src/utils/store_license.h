@@ -58,6 +58,11 @@ extern "C" {
    from a worker thread. Never fails hard: any error yields UNKNOWN. */
 void store_license_query(StoreLicenseInfo *out);
 
+/* True when the process runs with an MSIX package identity (installed from the
+   Store). Source, portable and sideloaded-unpackaged runs have none, so copy
+   that promises a StartupTask ("it starts with Windows") must not be used. */
+bool store_license_has_package_identity(void);
+
 #ifdef __cplusplus
 }
 #endif

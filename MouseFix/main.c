@@ -73,6 +73,7 @@ typedef struct
 	bool review_prompted;          // persisted, shown once ever
 	bool review_shown_this_run;    // guard against a double prompt in one run
 	bool trial_expired_notified;   // persisted, one balloon only
+	bool trial_expired_pending;    // balloon still owed; retried once the tray is up
 	bool settings_read_failed;     // warn once the tray is available
 
 	// Unlock/resume notifications: a release can be lost while the session
@@ -132,6 +133,7 @@ static void SetButtonThreshold(MouseButton button, int threshold_ms);
 static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial_value, int min_value, int max_value);
 static void MaybeShowFirstRunHint(void);
 static void MaybeShowSettingsReadError(void);
+static void MaybeShowTrialExpiredHint(void);
 static void EnsureTrayIcon(bool restore);
 static bool SaveSettings(void);
 static void SaveSettingsFromUi(void);
@@ -284,7 +286,9 @@ static bool InitializeApp(void)
 }
 
 // Show the first-run hint once the icon is really in the tray, then save the
-// settings key so it is not shown again.
+// settings key so it is not shown again. Only an MSIX run gets the "starts with
+// Windows" copy: a source/portable run has no StartupTask and must be told
+// about the startup folder instead.
 static void MaybeShowFirstRunHint(void)
 {
 	if (!g_app.first_run_hint_pending || !g_app.tray_icon.added)
@@ -292,7 +296,9 @@ static void MaybeShowFirstRunHint(void)
 
 	tray_icon_show_balloon(&g_app.tray_icon,
 						   loc_str(LOC_FIRST_RUN_TITLE),
-						   loc_str(LOC_FIRST_RUN_TEXT),
+						   loc_str(store_license_has_package_identity()
+									   ? LOC_FIRST_RUN_TEXT
+									   : LOC_FIRST_RUN_TEXT_PORTABLE),
 						   NIIF_INFO, 8000);
 	SaveSettings();
 	g_app.first_run_hint_pending = false;
@@ -308,6 +314,23 @@ static void MaybeShowSettingsReadError(void)
 						   loc_str(LOC_SETTINGS_READ_FAILED_TEXT),
 						   NIIF_WARNING, 8000);
 	g_app.settings_read_failed = false;
+}
+
+// The tray may not be ready when the license answers (logon, Explorer restart).
+// Retry from EnsureTrayIcon and only persist "notified" once the balloon really
+// showed, so a swallowed balloon is not lost forever.
+static void MaybeShowTrialExpiredHint(void)
+{
+	if (!g_app.trial_expired_pending || !g_app.tray_icon.added)
+		return;
+	if (!tray_icon_show_balloon(&g_app.tray_icon,
+								loc_str(LOC_TRIAL_EXPIRED_TITLE),
+								loc_str(LOC_TRIAL_EXPIRED_TEXT),
+								NIIF_WARNING, 8000))
+		return;                       /* tray not ready: keep pending */
+	g_app.trial_expired_pending = false;
+	g_app.trial_expired_notified = true;
+	SaveSettings();
 }
 
 // The tray can be unavailable during logon and after Explorer restarts. One
@@ -326,6 +349,7 @@ static void EnsureTrayIcon(bool restore)
 			MaybeShowSettingsReadError();
 		else
 			MaybeShowFirstRunHint();
+		MaybeShowTrialExpiredHint();
 		return;
 	}
 
@@ -979,12 +1003,10 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			{
 				if (!g_app.trial_expired_notified)
 				{
-					tray_icon_show_balloon(&g_app.tray_icon,
-										   loc_str(LOC_TRIAL_EXPIRED_TITLE),
-										   loc_str(LOC_TRIAL_EXPIRED_TEXT),
-										   NIIF_WARNING, 8000);
-					g_app.trial_expired_notified = true;
-					SaveSettings();
+					// The tray may not be up yet when the app started at logon:
+					// keep the hint pending and retry it from EnsureTrayIcon.
+					g_app.trial_expired_pending = true;
+					MaybeShowTrialExpiredHint();
 				}
 			}
 			else

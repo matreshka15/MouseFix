@@ -7,6 +7,8 @@
 #include "../src/utils/review_gate.h"
 #include "../src/ui/ui_geometry.h"
 #include "../src/ui/tray_icon.h"
+#include "../src/ui/context_menu.h"
+#include "../src/utils/localization.h"
 #include "../src/utils/store_license.h"
 #include "../src/utils/settings_store.h"
 #include "../src/core/input_target.h"
@@ -508,6 +510,38 @@ int main(void)
     CHECK(!store_license_startup_query_expired(14999, 0, 15000), "not expired before 15s");
     CHECK(store_license_startup_query_expired(15000, 0, 15000), "expired at 15s");
     CHECK(store_license_startup_query_expired(20000, 5000, 15000), "expired after 15s");
+
+    /* The old 32-char buffer truncated the English trial label (37 chars
+       before the terminator). Both languages must fit the 64-char buffer. */
+    TEST("Trial menu label fits its buffer in both languages");
+    {
+        wchar_t buf[64];
+        loc_set_language(0);
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 7), "EN trial label fits");
+        CHECK(wcslen(buf) < ARRAYSIZE(buf), "EN label is null-terminated in bounds");
+        CHECK(wcsstr(buf, L"Buy full version") != NULL, "EN label keeps the call to action");
+        {
+            wchar_t tiny[8];
+            CHECK(!context_menu_format_trial_text(tiny, ARRAYSIZE(tiny), 7),
+                  "a buffer too small reports failure");
+        }
+        loc_set_language(1);
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 7), "ZH trial label fits");
+        CHECK(wcslen(buf) < ARRAYSIZE(buf), "ZH label is null-terminated in bounds");
+        loc_set_language(-1);
+    }
+
+    /* A source/portable run has no MSIX StartupTask, so the packaged first-run
+       copy ("it starts with Windows") is untrue; use the startup-folder copy. */
+    TEST("First-run hint tells portable users how to start at login");
+    {
+        loc_set_language(0);
+        CHECK(wcsstr(loc_str(LOC_FIRST_RUN_TEXT_PORTABLE), L"startup folder") != NULL,
+              "portable copy names the startup folder");
+        CHECK(wcscmp(loc_str(LOC_FIRST_RUN_TEXT_PORTABLE), loc_str(LOC_FIRST_RUN_TEXT)) != 0,
+              "portable copy differs from the packaged copy");
+        loc_set_language(-1);
+    }
 
     /* Test 18: Review trigger - block count threshold. */
     TEST("Review trigger: 199 blocks no, 200 blocks yes");

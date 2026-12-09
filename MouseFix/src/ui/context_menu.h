@@ -10,6 +10,11 @@
 extern const int BUTTON_THRESHOLDS[BUTTON_THRESHOLD_COUNT];
 extern const int WHEEL_THRESHOLDS[BUTTON_THRESHOLD_COUNT];
 
+// Format the trial label ("Trial: N days left ... Buy full version"). The
+// English copy needs more than 32 characters, so callers pass a 64-char buffer
+// or larger. Returns false if the text does not fit.
+bool context_menu_format_trial_text(wchar_t *out, size_t cap, int days);
+
 // Context menu manager
 typedef struct
 {

@@ -7,6 +7,7 @@
 // Constants
 #define STATISTICS_BUFFER_SIZE 128
 #define THRESHOLD_TEXT_BUFFER_SIZE 32
+#define MENU_TEXT_BUFFER_SIZE 64
 #define BUTTON_MENU_TEXT_BUFFER_SIZE 64
 
 // Button thresholds (3 presets matching global Presets + custom)
@@ -21,6 +22,17 @@ static const MouseButton BUTTON_TYPES[] = {
 	MOUSE_BUTTON_X1,
 	MOUSE_BUTTON_X2};
 static const int BUTTON_TYPE_COUNT = 5;
+
+// Format the trial label into the caller's 64-char-or-larger buffer. The old
+// 32-char threshold buffer truncated the English copy, so callers must check
+// this result instead of inserting whatever StringCchPrintf left behind.
+bool context_menu_format_trial_text(wchar_t *out, size_t cap, int days)
+{
+	if (!out || cap == 0)
+		return false;
+
+	return SUCCEEDED(StringCchPrintf(out, cap, loc_str(LOC_TRIAL_DAYS_LEFT), days));
+}
 
 // Add threshold menu items to a submenu
 // Parameters:
@@ -101,9 +113,15 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 	// expired user sees. Expired is a live entry that opens the Store.
 	if (license && license->state == STORE_LICENSE_TRIAL)
 	{
-		wchar_t trial_text[THRESHOLD_TEXT_BUFFER_SIZE];
-		StringCchPrintf(trial_text, THRESHOLD_TEXT_BUFFER_SIZE, loc_str(LOC_TRIAL_DAYS_LEFT), license->days_remaining);
-		InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING, IDM_TRIAL_BUY, trial_text);
+		wchar_t trial_text[MENU_TEXT_BUFFER_SIZE];
+		if (context_menu_format_trial_text(trial_text, MENU_TEXT_BUFFER_SIZE, license->days_remaining))
+		{
+			InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING, IDM_TRIAL_BUY, trial_text);
+			// The license is read once at startup, so buying only takes effect
+			// after a restart. Say that right below the Store entry.
+			InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0,
+					   loc_str(LOC_TRIAL_RESTART_HINT));
+		}
 		InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 	}
 	else if (license && license->state == STORE_LICENSE_EXPIRED)

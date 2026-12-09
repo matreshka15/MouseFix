@@ -21,7 +21,7 @@ using namespace winrt::Windows::Services::Store;
    reclaims it. */
 static CO_MTA_USAGE_COOKIE s_mta_cookie = nullptr;
 
-static bool has_package_identity()
+bool store_license_has_package_identity()
 {
     UINT32 length = 0;
     LONG result = GetCurrentPackageFullName(&length, NULL);
@@ -62,7 +62,7 @@ void store_license_query(StoreLicenseInfo *out)
 	out->state = STORE_LICENSE_UNKNOWN;
 	out->days_remaining = 0;
 
-	if (!has_package_identity())
+	if (!store_license_has_package_identity())
 		return;
 
 	try

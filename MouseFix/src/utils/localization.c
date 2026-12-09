@@ -39,6 +39,7 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"MouseFix - click to configure",
     L"MouseFix is running",
     L"All buttons are on. The icon is in the notification area, possibly under ^. Click it to switch buttons and set thresholds. It starts with Windows; turn that off in Settings > Apps > Startup.",
+    L"MouseFix is running in the notification area. Click the icon to configure it. Start it from your startup folder to run at login.",
     L"Left",
     L"Right",
     L"Middle",
@@ -102,6 +103,7 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"MouseFix — 点一下查看设置",
     L"MouseFix 已启动",
     L"已全部启用。图标在任务栏的通知区域，可能收进 ^ 里。点一下图标可以开关按键、调整阈值。它默认随 Windows 启动；不想自启，在 设置 > 应用 > 启动 里关掉。",
+    L"MouseFix 已在通知区域运行，点一下图标可以设置。想开机自启，请把它放进启动文件夹。",
     L"左键",
     L"右键",
     L"中键",
@@ -155,6 +157,12 @@ const wchar_t *loc_str(LocId id)
         id = LOC_TOTAL_BLOCKED;
 
     return use_chinese() ? STRINGS_ZH[id] : STRINGS_EN[id];
+}
+
+/* Test hook so a unit test can pin both languages on any machine. */
+void loc_set_language(int value)
+{
+    language = value;
 }
 
 const wchar_t *loc_button_name(int button)
