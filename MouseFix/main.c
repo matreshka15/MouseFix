@@ -106,6 +106,7 @@ static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_
 static bool RegisterInvisibleClass(const HINSTANCE hInstance);
 static bool InitializeApp(void);
 static void ShutdownApp(void);
+static bool ActivateExistingInstance(void);
 static void ShowContextMenu(const HWND hWnd, const int x, const int y);
 static void OpenStorePage(void);
 static void OpenExternalUrl(LPCWSTR url);
@@ -319,18 +320,6 @@ static void ShutdownApp(void)
 	LOG_INFO(&g_app.logger, "Shutting down application...");
 #endif
 
-	// A Store query can still be inside WinRT after the window is gone. Let it
-	// finish before tearing down the process.
-	if (g_app.license_thread)
-	{
-		DWORD wait = WaitForSingleObject(g_app.license_thread, 5000);
-		if (wait == WAIT_OBJECT_0)
-		{
-			CloseHandle(g_app.license_thread);
-			g_app.license_thread = NULL;
-		}
-	}
-
 	// Stop the deferred-release timer, the tray retry timer, the startup
 	// license timeout and the review re-check
 	KillTimer(g_app.hWnd, 1);
@@ -338,19 +327,35 @@ static void ShutdownApp(void)
 	KillTimer(g_app.hWnd, 2);
 	KillTimer(g_app.hWnd, 3);
 
-	// Persist the cumulative block count and any review/trial flags. Only on a
-	// fully-initialized run: a failed setup must not clobber saved settings.
+	// Take the tray icon and the hook down before anything that can block. A
+	// license query still inside WinRT must not keep the hook installed while
+	// the process is on its way out.
+	tray_icon_remove(&g_app.tray_icon);
+	mouse_hook_uninstall(&g_app.mouse_hook);
+
+	// Persist the cumulative block count and any review/trial flags. The hook
+	// is already gone, so no event can add to the count after this sample.
+	// Only on a fully-initialized run: a failed setup must not clobber saved
+	// settings.
 	if (g_app.initialized)
 		SaveSettings();
 
 	// Release the popup menu, if one was built
 	context_menu_destroy(&g_app.context_menu);
 
-	// Remove tray icon
-	tray_icon_remove(&g_app.tray_icon);
-
-	// Uninstall mouse hook
-	mouse_hook_uninstall(&g_app.mouse_hook);
+	// A Store query can still be inside WinRT after the window is gone. Give
+	// it a short grace period only: waiting the full query budget made Exit
+	// look hung. A query that misses the deadline keeps its handle and the
+	// process exit reclaims it.
+	if (g_app.license_thread)
+	{
+		DWORD wait = WaitForSingleObject(g_app.license_thread, 1000);
+		if (wait == WAIT_OBJECT_0)
+		{
+			CloseHandle(g_app.license_thread);
+			g_app.license_thread = NULL;
+		}
+	}
 
 	// Stop the injector before the final ups so nothing can be sent after
 	// them. Every button gets an up: an extra up when the button is already
@@ -1264,29 +1269,52 @@ static void CDECL ShowErrorMessageBox(LPCWSTR message, ...)
 	MessageBox(NULL, buffer, L"MouseFix", MB_OK | MB_ICONERROR);
 }
 
+// A second launch must hand the request to the copy that already runs instead
+// of vanishing silently. That copy owns the mutex before it registers the
+// window class, so the first lookup can miss it; retry briefly.
+static bool ActivateExistingInstance(void)
+{
+	for (int attempt = 0; attempt < 3; attempt++)
+	{
+		Sleep(200);
+		HWND existing = FindWindowW(WINDOW_CLASS_NAME, NULL);
+		if (existing)
+		{
+			PostMessageW(existing, WM_MOUSEFIX_SHOW, 0, 0);
+			return true;
+		}
+	}
+	return false;
+}
+
 // Entry point
 int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ PWSTR lpCmdLine, _In_ int nCmdShow)
 {
 	// Keep the tray menu and the threshold dialog sharp on scaled displays.
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-	// Limit to one instance
+	// Limit to one instance. An existing mutex, or one that a copy at another
+	// integrity level owns, means another copy is already running: hand the
+	// launch to it instead of starting a second hook.
 	g_app.mutex = CreateMutexW(NULL, TRUE, MUTEX_GUID);
 	DWORD mutex_error = GetLastError();
+
+	if (mutex_error == ERROR_ALREADY_EXISTS || mutex_error == ERROR_ACCESS_DENIED)
+	{
+		if (!ActivateExistingInstance())
+			OutputDebugStringW(L"MouseFix: another instance runs but its window was not found.\n");
+		if (g_app.mutex)
+		{
+			CloseHandle(g_app.mutex);
+			g_app.mutex = NULL;
+		}
+		return EXIT_SUCCESS;
+	}
 
 	if (!g_app.mutex)
 	{
 		ShowErrorMessageBox(loc_str(LOC_ERR_MUTEX), mutex_error);
 		return EXIT_FAILURE;
-	}
-
-	if (mutex_error == ERROR_ALREADY_EXISTS || mutex_error == ERROR_ACCESS_DENIED)
-	{
-		HWND existing = FindWindowW(WINDOW_CLASS_NAME, NULL);
-		if (existing)
-			PostMessageW(existing, WM_MOUSEFIX_SHOW, 0, 0);
-		CloseHandle(g_app.mutex);
-		return EXIT_SUCCESS;
 	}
 
 	g_app.hInstance = hInstance;

@@ -714,7 +714,7 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
 
 void debounce_check_deferred_releases(DebounceManager *manager)
 {
-    if (!manager)
+    if (!manager || !manager->cs_ready)
         return;
 
     INPUT inputs[MOUSE_BUTTON_COUNT] = {0};
