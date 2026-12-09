@@ -103,11 +103,17 @@ function Invoke-VersionCheck {
     }
 }
 
+$headerVersion = Get-MouseFixVersion -HeaderPath $versionHeader
 if (-not $Version) {
-    $Version = Get-MouseFixVersion -HeaderPath $versionHeader
+    $Version = $headerVersion
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
     throw "Version must have four numeric parts, for example 1.0.11.0."
+}
+# A -Version override is a convenience for dry runs only: the artifact must agree
+# with the one version source, or its manifest would not match the executables.
+if ($Version -ne $headerVersion) {
+    throw "Version $Version does not match $versionHeader ($headerVersion)."
 }
 
 # Release artifacts have to be traceable to a commit, so refuse to package a
