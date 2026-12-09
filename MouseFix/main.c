@@ -303,7 +303,7 @@ static void MaybeShowFirstRunHint(void)
 						   loc_str(store_license_has_package_identity()
 									   ? LOC_FIRST_RUN_TEXT
 									   : LOC_FIRST_RUN_TEXT_PORTABLE),
-						   NIIF_INFO, 8000);
+						   NIIF_INFO);
 	SaveSettings();
 	g_app.first_run_hint_pending = false;
 }
@@ -316,7 +316,7 @@ static void MaybeShowSettingsReadError(void)
 	tray_icon_show_balloon(&g_app.tray_icon,
 						   loc_str(LOC_SETTINGS_READ_FAILED_TITLE),
 						   loc_str(LOC_SETTINGS_READ_FAILED_TEXT),
-						   NIIF_WARNING, 8000);
+						   NIIF_WARNING);
 	g_app.settings_read_failed = false;
 }
 
@@ -330,7 +330,7 @@ static void MaybeShowTrialExpiredHint(void)
 	if (!tray_icon_show_balloon(&g_app.tray_icon,
 								loc_str(LOC_TRIAL_EXPIRED_TITLE),
 								loc_str(LOC_TRIAL_EXPIRED_TEXT),
-								NIIF_WARNING, 8000))
+								NIIF_WARNING))
 		return;                       /* tray not ready: keep pending */
 	g_app.trial_expired_pending = false;
 	g_app.trial_expired_notified = true;
@@ -434,6 +434,13 @@ static void ShutdownAppInternal(bool ending_session)
 	bool worker_stopped = debounce_stop(&g_app.debounce, ending_session ? 500 : 2000);
 	if (worker_stopped)
 		debounce_flush_all_ups(&g_app.debounce);
+
+#ifndef NDEBUG
+	/* The injector is stopped and the hook is gone, so this is the final count:
+	   a non-zero value means the queue had to drop a release. */
+	LOG_INFO(&g_app.logger, "Dropped injection batches: %I32u",
+			 debounce_get_dropped_batches(&g_app.debounce));
+#endif
 
 	// Cleanup modules
 	debounce_cleanup(&g_app.debounce);
@@ -1003,7 +1010,7 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		tray_icon_show_balloon(&g_app.tray_icon,
 							   loc_str(LOC_ALREADY_RUNNING),
 							   loc_str(LOC_ALREADY_RUNNING_TEXT),
-							   NIIF_INFO, 5000);
+							   NIIF_INFO);
 		return 0;
 
 	case WM_MOUSEFIX_LICENSE:
@@ -1437,6 +1444,10 @@ static bool ActivateExistingInstance(void)
 // Entry point
 int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ PWSTR lpCmdLine, _In_ int nCmdShow)
 {
+	(void)hPrevInstance;
+	(void)lpCmdLine;
+	(void)nCmdShow;
+
 	// Keep the tray menu and the threshold dialog sharp on scaled displays.
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 

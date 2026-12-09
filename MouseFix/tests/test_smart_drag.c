@@ -1605,6 +1605,15 @@ int main(void)
         CHECK(manager.inject_count == DEBOUNCE_INJECT_QUEUE_CAP - 1,
               "queue not partially written");
         CHECK(manager.droppedBatches == 1, "dropped batch counted");
+        CHECK(debounce_get_dropped_batches(&manager) == 1,
+              "dropped batch accessor reports the count");
+        CHECK(debounce_get_dropped_batches(NULL) == 0,
+              "dropped batch accessor tolerates a null manager");
+        {
+            DebounceManager uninit = {0};
+            CHECK(debounce_get_dropped_batches(&uninit) == 0,
+                  "dropped batch accessor tolerates an uninitialised manager");
+        }
         CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
               "held release remains pending");
         CHECK(!manager.buttons[MOUSE_BUTTON_LEFT].replayInflight,
@@ -2018,7 +2027,7 @@ int main(void)
         g_notify_count = 0;
         g_notify_fail_op = (DWORD)-1;
 
-        CHECK(!tray_icon_show_balloon(&tray, L"title", L"text", NIIF_INFO, 1000),
+        CHECK(!tray_icon_show_balloon(&tray, L"title", L"text", NIIF_INFO),
               "unadded balloon is not sent");
         CHECK((tray.notify_data.uFlags & NIF_INFO) == 0,
               "NIF_INFO is cleared on the unadded path");
@@ -2151,7 +2160,7 @@ int main(void)
         m.added = true;
         g_last_nim = 0;
 
-        tray_icon_show_balloon(&m, L"title", L"text", NIIF_INFO, 8000);
+        tray_icon_show_balloon(&m, L"title", L"text", NIIF_INFO);
 
         CHECK(m.notify_data.uVersion == NOTIFYICON_VERSION_4,
               "balloon must not overwrite uVersion with the timeout");

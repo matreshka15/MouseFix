@@ -181,6 +181,9 @@ void debounce_apply_preset(DebounceManager *manager, const DebouncePreset *prese
 bool debounce_matches_preset(DebounceManager *manager, const DebouncePreset *preset);
 void debounce_set_monitored(DebounceManager *manager, MouseButton button, bool monitored);
 uint32_t debounce_get_total_blocks(DebounceManager *manager);
+/* Injection batches the queue had to drop (full queue or a target that cannot
+   receive injected input). Printed by the Debug shutdown log. */
+uint32_t debounce_get_dropped_batches(DebounceManager *manager);
 uint32_t debounce_get_button_blocks(DebounceManager *manager, MouseButton button);
 const char *debounce_get_button_name(MouseButton button);
 bool debounce_is_any_monitored(DebounceManager *manager);

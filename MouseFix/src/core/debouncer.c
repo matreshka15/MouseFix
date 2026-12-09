@@ -849,7 +849,9 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
        the original release pending instead of dropping both states. */
     if (replay_press)
     {
-        DWORD up_flags, up_data, down_flags, down_data;
+        /* Both helpers write their out params on success only; initialise so a
+           short-circuited build cannot feed the inputs from stale stack. */
+        DWORD up_flags = 0, up_data = 0, down_flags = 0, down_data = 0;
         bool built = get_button_up(event->button, &up_flags, &up_data) &&
                      get_button_down(event->button, &down_flags, &down_data);
         bool queued = false;
@@ -863,10 +865,10 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
 
         if (!queued)
         {
-            ButtonDebounceData *data = &manager->buttons[event->button];
-            data->state = BTN_STATE_CONFIRMING;
-            data->releaseWasDrag = false;
-            data->replayInflight = false;
+            ButtonDebounceData *button_data = &manager->buttons[event->button];
+            button_data->state = BTN_STATE_CONFIRMING;
+            button_data->releaseWasDrag = false;
+            button_data->replayInflight = false;
         }
     }
 
@@ -1263,6 +1265,19 @@ uint32_t debounce_get_total_blocks(DebounceManager *manager)
         total += manager->buttons[i].blocks;
     LeaveCriticalSection(&manager->cs);
     return total;
+}
+
+/* Injection batches the queue had to drop. Diagnostic only: the shutdown log
+   in Debug builds prints this so a dropped release is not silent. */
+uint32_t debounce_get_dropped_batches(DebounceManager *manager)
+{
+    if (!manager || !manager->cs_ready)
+        return 0;
+
+    EnterCriticalSection(&manager->cs);
+    uint32_t dropped = manager->droppedBatches;
+    LeaveCriticalSection(&manager->cs);
+    return dropped;
 }
 
 uint32_t debounce_get_button_blocks(DebounceManager *manager, MouseButton button)

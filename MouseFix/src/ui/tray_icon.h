@@ -31,4 +31,4 @@ bool tray_icon_restore(TrayIconManager *manager);
 bool tray_icon_set_tooltip(TrayIconManager *manager, const wchar_t *tooltip);
 
 // Show balloon notification
-bool tray_icon_show_balloon(TrayIconManager *manager, const wchar_t *title, const wchar_t *text, DWORD info_flags, UINT timeout);
+bool tray_icon_show_balloon(TrayIconManager *manager, const wchar_t *title, const wchar_t *text, DWORD info_flags);

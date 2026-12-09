@@ -10,6 +10,11 @@
 #define MENU_TEXT_BUFFER_SIZE 64
 #define BUTTON_MENU_TEXT_BUFFER_SIZE 64
 
+/* InsertMenu takes its position as a UINT; -1 means "append at the end". The
+   bare int literal is a signed/unsigned mismatch (C4245 at /W4), so cast the
+   sentinel once here instead of at every call site. */
+#define MENU_APPEND_POSITION ((UINT)-1)
+
 // Button thresholds (3 presets matching global Presets + custom)
 const int BUTTON_THRESHOLDS[BUTTON_THRESHOLD_COUNT] = {40, 50, 60};
 const int WHEEL_THRESHOLDS[BUTTON_THRESHOLD_COUNT] = {20, 30, 35};
@@ -51,7 +56,7 @@ static void AddThresholdMenuItems(HMENU hMenu, MouseButton button, const int *th
 		UINT flags = MF_BYPOSITION | MF_STRING;
 		if (current_threshold == (uint32_t)thresholds[i])
 			flags |= MF_CHECKED;
-		InsertMenu(hMenu, -1, flags,
+		InsertMenu(hMenu, MENU_APPEND_POSITION, flags,
 			   IDM_THRESHOLD_BASE + button * IDM_THRESHOLD_STRIDE + i, threshold_text);
 	}
 }
@@ -77,7 +82,7 @@ static void AddCustomThresholdOption(HMENU hMenu, MouseButton button, const int 
 	}
 	if (is_custom)
 		flags |= MF_CHECKED;
-	InsertMenu(hMenu, -1, flags, IDM_THRESHOLD_CUSTOM_BASE + button, loc_str(LOC_CUSTOM));
+	InsertMenu(hMenu, MENU_APPEND_POSITION, flags, IDM_THRESHOLD_CUSTOM_BASE + button, loc_str(LOC_CUSTOM));
 }
 
 // Per-button Smart Drag toggle. Inserted right below Enable so the two
@@ -116,26 +121,26 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 		wchar_t trial_text[MENU_TEXT_BUFFER_SIZE];
 		if (context_menu_format_trial_text(trial_text, MENU_TEXT_BUFFER_SIZE, license->days_remaining))
 		{
-			InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING, IDM_TRIAL_BUY, trial_text);
+			InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_TRIAL_BUY, trial_text);
 			// The license is read once at startup, so buying only takes effect
 			// after a restart. Say that right below the Store entry.
-			InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0,
+			InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0,
 					   loc_str(LOC_TRIAL_RESTART_HINT));
 		}
-		InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+		InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 	}
 	else if (license && license->state == STORE_LICENSE_EXPIRED)
 	{
-		InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING, IDM_TRIAL_BUY, loc_str(LOC_TRIAL_EXPIRED_MENU));
-		InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+		InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_TRIAL_BUY, loc_str(LOC_TRIAL_EXPIRED_MENU));
+		InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 	}
 
 	// Add general statistics
 	bool is_enabled = debounce_is_any_monitored(debounce);
 	StringCchPrintf(buffer, STATISTICS_BUFFER_SIZE, loc_str(LOC_TOTAL_BLOCKED), total_blocks);
-	InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, buffer);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, buffer);
 
-	InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
 	// Add button submenus with threshold settings
 	HMENU hLeftMenu = CreatePopupMenu();
@@ -224,52 +229,52 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 	UINT left_menu_flags = MF_BYPOSITION | MF_POPUP;
 	if (configs[MOUSE_BUTTON_LEFT].monitored)
 		left_menu_flags |= MF_CHECKED;
-	InsertMenu(manager->menu, -1, left_menu_flags, (UINT_PTR)hLeftMenu, left_text);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, left_menu_flags, (UINT_PTR)hLeftMenu, left_text);
 
 	wchar_t right_text[64];
 	StringCchPrintf(right_text, 64, loc_str(LOC_RIGHT_FMT), configs[MOUSE_BUTTON_RIGHT].threshold_ms);
 	UINT right_menu_flags = MF_BYPOSITION | MF_POPUP;
 	if (configs[MOUSE_BUTTON_RIGHT].monitored)
 		right_menu_flags |= MF_CHECKED;
-	InsertMenu(manager->menu, -1, right_menu_flags, (UINT_PTR)hRightMenu, right_text);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, right_menu_flags, (UINT_PTR)hRightMenu, right_text);
 
 	wchar_t middle_text[64];
 	StringCchPrintf(middle_text, 64, loc_str(LOC_MIDDLE_FMT), configs[MOUSE_BUTTON_MIDDLE].threshold_ms);
 	UINT middle_menu_flags = MF_BYPOSITION | MF_POPUP;
 	if (configs[MOUSE_BUTTON_MIDDLE].monitored)
 		middle_menu_flags |= MF_CHECKED;
-	InsertMenu(manager->menu, -1, middle_menu_flags, (UINT_PTR)hMiddleMenu, middle_text);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, middle_menu_flags, (UINT_PTR)hMiddleMenu, middle_text);
 
 	wchar_t x1_text[64];
 	StringCchPrintf(x1_text, 64, loc_str(LOC_X1_FMT), configs[MOUSE_BUTTON_X1].threshold_ms);
 	UINT x1_menu_flags = MF_BYPOSITION | MF_POPUP;
 	if (configs[MOUSE_BUTTON_X1].monitored)
 		x1_menu_flags |= MF_CHECKED;
-	InsertMenu(manager->menu, -1, x1_menu_flags, (UINT_PTR)hX1Menu, x1_text);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, x1_menu_flags, (UINT_PTR)hX1Menu, x1_text);
 
 	wchar_t x2_text[64];
 	StringCchPrintf(x2_text, 64, loc_str(LOC_X2_FMT), configs[MOUSE_BUTTON_X2].threshold_ms);
 	UINT x2_menu_flags = MF_BYPOSITION | MF_POPUP;
 	if (configs[MOUSE_BUTTON_X2].monitored)
 		x2_menu_flags |= MF_CHECKED;
-	InsertMenu(manager->menu, -1, x2_menu_flags, (UINT_PTR)hX2Menu, x2_text);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, x2_menu_flags, (UINT_PTR)hX2Menu, x2_text);
 
 	wchar_t wheel_text[64];
 	StringCchPrintf(wheel_text, 64, loc_str(LOC_WHEEL_FMT), configs[MOUSE_BUTTON_WHEEL].threshold_ms);
 	UINT wheel_menu_flags = MF_BYPOSITION | MF_POPUP;
 	if (configs[MOUSE_BUTTON_WHEEL].monitored)
 		wheel_menu_flags |= MF_CHECKED;
-	InsertMenu(manager->menu, -1, wheel_menu_flags, (UINT_PTR)hWheelMenu, wheel_text);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, wheel_menu_flags, (UINT_PTR)hWheelMenu, wheel_text);
 
-	InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
 	// Add control section
-	InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING, IDM_TOGGLE_ENABLE,
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_TOGGLE_ENABLE,
 		   is_enabled ? loc_str(LOC_DISABLE_ALL) : loc_str(LOC_ENABLE_ALL));
 
-	InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING, IDM_RESET_STATS, loc_str(LOC_RESET_STATS));
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_RESET_STATS, loc_str(LOC_RESET_STATS));
 
-	InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
 	// Add presets submenu, marking the set that is currently in effect
 	HMENU hPresets = CreatePopupMenu();
@@ -288,11 +293,11 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 		UINT preset_flags = MF_BYPOSITION | MF_STRING;
 		if (debounce_matches_preset(debounce, &DEBOUNCE_PRESETS[i]))
 			preset_flags |= MF_CHECKED;
-		InsertMenu(hPresets, -1, preset_flags, preset_ids[i], loc_str(preset_labels[i]));
+		InsertMenu(hPresets, MENU_APPEND_POSITION, preset_flags, preset_ids[i], loc_str(preset_labels[i]));
 	}
-	InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_POPUP, (UINT_PTR)hPresets, loc_str(LOC_PRESETS));
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_POPUP, (UINT_PTR)hPresets, loc_str(LOC_PRESETS));
 
-	InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
 	// Add About submenu. The only link is the Store page; it must not send
 	// users to the free repository, and nothing else leaves the machine.
@@ -300,26 +305,26 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 
 	wchar_t version_text[64];
 	StringCchPrintf(version_text, 64, L"v%d.%d.%d", APP_VERSION_MAJOR, APP_VERSION_MINOR, APP_VERSION_PATCH);
-	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING | MF_GRAYED, IDM_ABOUT_VERSION, version_text);
+	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, IDM_ABOUT_VERSION, version_text);
 
-	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
-	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_TAGLINE));
-	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_PRIVACY));
-	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
-	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING, IDM_HELP_ISSUES, loc_str(LOC_HELP_ISSUES));
-	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING, IDM_HELP_EMAIL, loc_str(LOC_HELP_EMAIL));
-	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_TAGLINE));
+	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_PRIVACY));
+	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_HELP_ISSUES, loc_str(LOC_HELP_ISSUES));
+	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_HELP_EMAIL, loc_str(LOC_HELP_EMAIL));
+	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
-	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING, IDM_ABOUT_OPEN_STORE, loc_str(LOC_ABOUT_STORE));
+	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_ABOUT_OPEN_STORE, loc_str(LOC_ABOUT_STORE));
 
-	InsertMenu(hAbout, -1, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_COPYRIGHT));
+	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_COPYRIGHT));
 
-	InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_POPUP, (UINT_PTR)hAbout, loc_str(LOC_ABOUT));
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_POPUP, (UINT_PTR)hAbout, loc_str(LOC_ABOUT));
 
-	InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
 	// Add exit
-	InsertMenu(manager->menu, -1, MF_BYPOSITION | MF_STRING, IDM_EXIT, loc_str(LOC_EXIT));
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_EXIT, loc_str(LOC_EXIT));
 
 	return true;
 }
