@@ -1,4 +1,5 @@
 #include "debouncer.h"
+#include "time_manager.h"
 #include <string.h>
 
 /*
@@ -39,22 +40,15 @@ const DebouncePreset DEBOUNCE_PRESETS[DEBOUNCE_PRESET_COUNT] = {
     {40, 40, 40, 40, 40, 20},
 };
 
-/* QPC ticks to microseconds without overflowing on a long uptime. At 10 MHz,
-   ticks * 1e6 overflows around day 10; splitting off the seconds keeps it safe. */
-static uint64_t qpc_to_us(uint64_t ticks, uint64_t frequency)
-{
-    if (frequency == 0)
-        return 0;
-    return (ticks / frequency) * 1000000ULL + (ticks % frequency) * 1000000ULL / frequency;
-}
-
 uint64_t debounce_get_timestamp(DebounceManager *manager)
 {
+    if (manager && manager->use_test_time)
+        return manager->test_time_us;
     if (manager && manager->qpc_available)
     {
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
-        return qpc_to_us((uint64_t)now.QuadPart, (uint64_t)manager->qpc_frequency);
+        return time_manager_ticks_to_us((uint64_t)now.QuadPart, (uint64_t)manager->qpc_frequency);
     }
     return GetTickCount64() * 1000;
 }
@@ -220,21 +214,7 @@ static DWORD WINAPI debounce_injection_thread(LPVOID param)
                back may finally go out. A failed send means the target never
                saw the replayed press, so a later up would be an orphan and
                the field is cleared instead. */
-            EnterCriticalSection(&manager->cs);
-            for (int i = 0; i < count; i++)
-            {
-                if (batch[i].completes_replay)
-                {
-                    manager->buttons[batch[i].button].replayInflight = false;
-                    if (!ok)
-                    {
-                        manager->buttons[batch[i].button].upGated = false;
-                        manager->buttons[batch[i].button].state = BTN_STATE_IDLE;
-                        manager->buttons[batch[i].button].releaseWasDrag = false;
-                    }
-                }
-            }
-            LeaveCriticalSection(&manager->cs);
+            debounce_complete_injection(manager, batch, count, ok);
         }
     }
 
@@ -273,6 +253,36 @@ bool debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const
     return ok;
 }
 
+/* Apply the worker's outcome for one injected batch. Ending a replay clears
+   the in-flight flag, which lets a held-back physical up go out; a failed
+   send resets the button because the target never saw the replayed press.
+   The unit tests call this directly to exercise the completion path without
+   a worker thread. */
+void debounce_complete_injection(DebounceManager *manager, const DebounceInjectEntry *batch, int count, bool ok)
+{
+    if (!manager || !batch || count <= 0)
+        return;
+
+    EnterCriticalSection(&manager->cs);
+    for (int i = 0; i < count; i++)
+    {
+        if (batch[i].button < 0 || batch[i].button >= MOUSE_BUTTON_COUNT)
+            continue;
+        if (batch[i].kind != DEBOUNCE_INJECT_REPLAY_END)
+            continue;
+
+        ButtonDebounceData *button = &manager->buttons[batch[i].button];
+        button->replayInflight = false;
+        if (!ok)
+        {
+            button->upGated = false;
+            button->state = BTN_STATE_IDLE;
+            button->releaseWasDrag = false;
+        }
+    }
+    LeaveCriticalSection(&manager->cs);
+}
+
 /* Queue injected events; one SendInput call per batch keeps their order.
    Callers hold manager->cs; this only takes inject_cs. */
 static bool debounce_enqueue_inputs(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count)
@@ -298,7 +308,7 @@ static bool debounce_enqueue_inputs(DebounceManager *manager, const INPUT *input
         {
             manager->inject_queue[start + i].input = inputs[i];
             manager->inject_queue[start + i].button = buttons ? buttons[i] : MOUSE_BUTTON_UNKNOWN;
-            manager->inject_queue[start + i].completes_replay = false;
+            manager->inject_queue[start + i].kind = DEBOUNCE_INJECT_NORMAL;
         }
         manager->inject_count = start + count;
 
@@ -332,10 +342,10 @@ static bool debounce_enqueue_replay(DebounceManager *manager, MouseButton button
         int base = manager->inject_count;
         manager->inject_queue[base].input = inputs[0];
         manager->inject_queue[base].button = button;
-        manager->inject_queue[base].completes_replay = false;
+        manager->inject_queue[base].kind = DEBOUNCE_INJECT_NORMAL;
         manager->inject_queue[base + 1].input = inputs[1];
         manager->inject_queue[base + 1].button = button;
-        manager->inject_queue[base + 1].completes_replay = true;
+        manager->inject_queue[base + 1].kind = DEBOUNCE_INJECT_REPLAY_END;
         manager->inject_count = base + 2;
 
         if (!manager->inject_event || SetEvent(manager->inject_event))
@@ -364,6 +374,7 @@ bool debounce_init(DebounceManager *manager)
     memset(manager, 0, sizeof(DebounceManager));
     manager->send_input = SendInput;
     manager->can_inject_to_target = input_target_allows_injection;
+    manager->use_test_time = false;
 
     /* Fresh-install default state: every button monitored, default thresholds,
        and drag protection on for the left button only. */

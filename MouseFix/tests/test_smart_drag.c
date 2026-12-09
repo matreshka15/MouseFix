@@ -62,10 +62,16 @@ static bool deny_injection(LONG x, LONG y)
     return false;
 }
 
+/* Signalled by slow_worker when it is about to exit, so the lifecycle test
+   waits for the exit instead of sleeping for a guessed duration. */
+static HANDLE g_slow_worker_done = NULL;
+
 static DWORD WINAPI slow_worker(LPVOID unused)
 {
     (void)unused;
     Sleep(200);
+    if (g_slow_worker_done)
+        SetEvent(g_slow_worker_done);
     return 0;
 }
 
@@ -111,6 +117,18 @@ static void clear_queue(DebounceManager *manager)
             fail_count++; \
         } \
     } while(0)
+
+/* A registry fixture that cannot be created because the account cannot write
+   HKCU (sandboxed CI, locked-down kiosk) must not fail the run: report SKIP
+   and let the guard below skip the fixture body. */
+#define REGISTRY_FIXTURE_OK(status, msg)                                  \
+    do {                                                                  \
+        if ((status) == ERROR_ACCESS_DENIED) {                            \
+            printf("  SKIP: %s (access denied)\n", (msg));                \
+        } else {                                                          \
+            CHECK((status) == ERROR_SUCCESS, (msg));                      \
+        }                                                                 \
+    } while (0)
 
 int main(void)
 {
@@ -279,19 +297,23 @@ int main(void)
     TEST("Confirm window - release on time");
     debounce_reset_statistics(&manager);
 
+    /* Pin the clock so the boundaries do not depend on how fast the machine
+       reaches the check after stamping confirmStartTime. */
+    manager.use_test_time = true;
+    manager.test_time_us = 1000000;
+
     /* Past the 150ms window: should release */
-    uint64_t now_us = debounce_get_timestamp(&manager);
     manager.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
-    manager.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = now_us - 151000; /* 151ms ago in us */
+    manager.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 1000000 - 151000; /* 151ms ago in us */
     debounce_check_deferred_releases(&manager);
     CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "Released after 150ms window");
 
     /* Inside the 150ms window: should hold */
-    now_us = debounce_get_timestamp(&manager);
     manager.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
-    manager.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = now_us - 149000; /* 149ms ago in us */
+    manager.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 1000000 - 149000; /* 149ms ago in us */
     debounce_check_deferred_releases(&manager);
     CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING, "Still CONFIRMING before 150ms");
+    manager.use_test_time = false;
 
     /* Test 7: Presets set all six thresholds and match back */
     TEST("Presets apply and match");
@@ -1152,7 +1174,7 @@ int main(void)
 
     MouseEvent up40b = down40b;
     up40b.is_down = false;
-    up40b.timestamp = 24150000;
+    up40b.timestamp = 24250000;    /* 50ms after the DOWN, not before it */
     up40b.x = 106;                 /* 6px: above the 5px boundary */
     CHECK(debounce_process_event(&manager, &up40b), "6px release held");
     CHECK(manager.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
@@ -1514,7 +1536,7 @@ int main(void)
 
         HKEY key = NULL;
         LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
-        CHECK(opened == ERROR_SUCCESS, "test key created");
+        REGISTRY_FIXTURE_OK(opened, "test key created");
         if (opened == ERROR_SUCCESS)
         {
             SettingsData outgoing = {0};
@@ -1564,7 +1586,7 @@ int main(void)
         RegDeleteTreeW(HKEY_CURRENT_USER, path);
         HKEY key = NULL;
         LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
-        CHECK(opened == ERROR_SUCCESS, "empty test key created");
+        REGISTRY_FIXTURE_OK(opened, "empty test key created");
         if (opened == ERROR_SUCCESS)
         {
             SettingsData data = {0};
@@ -1592,7 +1614,7 @@ int main(void)
         RegDeleteTreeW(HKEY_CURRENT_USER, path);
         HKEY key = NULL;
         LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
-        CHECK(opened == ERROR_SUCCESS, "legacy test key created");
+        REGISTRY_FIXTURE_OK(opened, "legacy test key created");
         if (opened == ERROR_SUCCESS)
         {
             DWORD legacy = 1;
@@ -1627,7 +1649,7 @@ int main(void)
 
         HKEY write_key = NULL;
         LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &write_key, NULL);
-        CHECK(opened == ERROR_SUCCESS, "read-only fixture created");
+        REGISTRY_FIXTURE_OK(opened, "read-only fixture created");
         if (opened == ERROR_SUCCESS)
         {
             DWORD legacy = 1;
@@ -1640,9 +1662,14 @@ int main(void)
         }
 
         HKEY read_key = NULL;
-        opened = RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_READ, &read_key);
-        CHECK(opened == ERROR_SUCCESS, "read-only key opened");
-        if (opened == ERROR_SUCCESS)
+        /* Reading the fixture back is only meaningful if it was created. On a
+           restricted account the create above was denied, so report the same
+           skip instead of a misleading "file not found". */
+        LONG open_status = opened;
+        if (open_status == ERROR_SUCCESS)
+            open_status = RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_READ, &read_key);
+        REGISTRY_FIXTURE_OK(open_status, "read-only key opened");
+        if (open_status == ERROR_SUCCESS)
         {
             SettingsData data = {0};
             SetLastError(ERROR_SUCCESS);
@@ -1678,7 +1705,7 @@ int main(void)
         RegDeleteTreeW(HKEY_CURRENT_USER, path);
         HKEY key = NULL;
         LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
-        CHECK(opened == ERROR_SUCCESS, "malformed test key created");
+        REGISTRY_FIXTURE_OK(opened, "malformed test key created");
         if (opened == ERROR_SUCCESS)
         {
             const wchar_t *bad = L"fifty";
@@ -1796,6 +1823,9 @@ int main(void)
 
     TEST("Timed-out worker keeps its resources until it exits");
     {
+        g_slow_worker_done = CreateEventW(NULL, FALSE, FALSE, NULL);
+        CHECK(g_slow_worker_done != NULL, "worker done event");
+
         DebounceManager lifecycle;
         CHECK(debounce_init(&lifecycle), "lifecycle init");
         lifecycle.inject_event = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -1811,12 +1841,20 @@ int main(void)
         CHECK(lifecycle.cs_ready && lifecycle.inject_cs_ready,
               "critical sections survive while worker may use them");
 
-        Sleep(250);
+        CHECK(WaitForSingleObject(g_slow_worker_done, 2000) == WAIT_OBJECT_0,
+              "worker signalled its exit");
+        /* The worker sets the event just before it returns; wait for the
+           thread object as well so cleanup cannot race those last
+           instructions. */
+        WaitForSingleObject(lifecycle.inject_thread, 2000);
         debounce_cleanup(&lifecycle);
         CHECK(lifecycle.inject_thread == NULL, "handle closes after the worker exits");
         CHECK(lifecycle.inject_event == NULL, "event closes after the worker exits");
         CHECK(!lifecycle.cs_ready && !lifecycle.inject_cs_ready,
               "critical sections close after the worker exits");
+
+        CloseHandle(g_slow_worker_done);
+        g_slow_worker_done = NULL;
     }
 
     TEST("Integrity levels only allow equal or lower targets");
@@ -1915,6 +1953,40 @@ int main(void)
         CHECK(m.notify_data.uVersion == NOTIFYICON_VERSION_4,
               "balloon must not overwrite uVersion with the timeout");
         CHECK(g_last_nim == NIM_MODIFY, "balloon sends NIM_MODIFY");
+    }
+
+    TEST("Fake clock drives the deferred-release timer");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "fake clock init");
+        m.use_test_time = true;
+        m.test_time_us = 1000000;
+        CHECK(debounce_get_timestamp(&m) == 1000000, "fake clock value is returned");
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 1000000 - 149000;
+        debounce_check_deferred_releases(&m);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING, "149ms stays held");
+        m.test_time_us += 2000;
+        debounce_check_deferred_releases(&m);
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "151ms is released");
+        /* Task 8 changes this assertion: after gating, the state stays at
+           CONFIRMING + releaseQueued until the worker confirms it back to
+           IDLE; update this case with Task 8's instructions when it lands. */
+        debounce_cleanup(&m);
+    }
+
+    TEST("Injection completion clears replay state");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "completion init");
+        m.buttons[MOUSE_BUTTON_LEFT].replayInflight = true;
+        DebounceInjectEntry batch[1];
+        memset(batch, 0, sizeof(batch));
+        batch[0].button = MOUSE_BUTTON_LEFT;
+        batch[0].kind = DEBOUNCE_INJECT_REPLAY_END;
+        debounce_complete_injection(&m, batch, 1, true);
+        CHECK(!m.buttons[MOUSE_BUTTON_LEFT].replayInflight, "replay inflight cleared");
+        debounce_cleanup(&m);
     }
 
     /* Summary */

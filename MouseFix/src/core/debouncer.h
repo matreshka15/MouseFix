@@ -71,14 +71,23 @@ typedef struct
    can be in flight at once; the rest of the room is slack. */
 #define DEBOUNCE_INJECT_QUEUE_CAP 16
 
+/* What completing an injected entry means for the button. Task 8 adds the
+   release gate values; today only the replay's final press is special. */
+typedef enum
+{
+    DEBOUNCE_INJECT_NORMAL = 0,
+    DEBOUNCE_INJECT_REPLAY_END
+} DebounceInjectKind;
+
 /* One queued injected event plus the button it belongs to, so a failed
    injection can reset exactly that button's state. */
 typedef struct
 {
     INPUT input;
     MouseButton button;
-    /* Set on the replayed press: sending this entry ends the replay. */
-    bool completes_replay;
+    /* DEBOUNCE_INJECT_REPLAY_END on the replayed press: sending this entry
+       ends the replay. */
+    DebounceInjectKind kind;
 } DebounceInjectEntry;
 
 /* One button's settings, read under the manager lock. The UI and the
@@ -103,6 +112,11 @@ typedef struct
     uint8_t _padding2[16];
     int64_t qpc_frequency;
     bool qpc_available;
+
+    /* Unit tests drive the deferred-release timer from a fixed clock instead
+       of racing the real one. Production leaves use_test_time false. */
+    uint64_t test_time_us;
+    bool use_test_time;
 
     /* Injected input is sent from this thread, never from the hook callback:
        SendInput on the hook thread deadlocks the whole input queue. The
@@ -142,4 +156,7 @@ void debounce_reset_statistics(DebounceManager *manager);
 void debounce_check_deferred_releases(DebounceManager *manager);
 bool debounce_has_pending_releases(DebounceManager *manager);
 bool debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count);
+/* Finish one injected batch: the worker and the unit tests share this so both
+   apply the same replay-inflight and failure-reset rules. Takes the lock. */
+void debounce_complete_injection(DebounceManager *manager, const DebounceInjectEntry *batch, int count, bool ok);
 uint64_t debounce_get_timestamp(DebounceManager *manager);
