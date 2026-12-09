@@ -132,6 +132,10 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 	else if (license && license->state == STORE_LICENSE_EXPIRED)
 	{
 		InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_TRIAL_BUY, loc_str(LOC_TRIAL_EXPIRED_MENU));
+		// The license is read once at startup, so buying takes effect only
+		// after a restart. Expired users need the same hint as trial users.
+		InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0,
+				   loc_str(LOC_TRIAL_RESTART_HINT));
 		InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 	}
 

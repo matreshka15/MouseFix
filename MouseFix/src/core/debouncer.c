@@ -328,7 +328,8 @@ static DWORD WINAPI debounce_injection_thread(LPVOID param)
    compensate_failed_batch_locked) is a no-op. */
 bool debounce_inject_events(DebounceManager *manager, const DebounceInjectEntry *batch, int count)
 {
-    if (!manager || !batch || count <= 0 || count > DEBOUNCE_INJECT_QUEUE_CAP)
+    if (!manager || !batch || count <= 0 || count > DEBOUNCE_INJECT_QUEUE_CAP ||
+        !manager->cs_ready)
         return false;
 
     INPUT inputs[DEBOUNCE_INJECT_QUEUE_CAP];
@@ -361,7 +362,7 @@ bool debounce_inject_events(DebounceManager *manager, const DebounceInjectEntry 
    a worker thread. */
 void debounce_complete_injection(DebounceManager *manager, const DebounceInjectEntry *batch, int count, bool ok)
 {
-    if (!manager || !batch || count <= 0)
+    if (!manager || !batch || count <= 0 || !manager->cs_ready)
         return;
 
     EnterCriticalSection(&manager->cs);
@@ -656,7 +657,8 @@ void debounce_cleanup(DebounceManager *manager)
 
 bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
 {
-    if (!manager || !event || event->button < 0 || event->button >= MOUSE_BUTTON_COUNT)
+    if (!manager || !event || event->button < 0 || event->button >= MOUSE_BUTTON_COUNT ||
+        !manager->cs_ready)
         return false;
 
     EnterCriticalSection(&manager->cs);
@@ -1048,7 +1050,7 @@ void debounce_recover_from_lost_input(DebounceManager *manager)
 
 void debounce_set_threshold(DebounceManager *manager, MouseButton button, uint32_t threshold_ms, uint32_t min_threshold_ms, uint32_t max_threshold_ms)
 {
-    if (!manager || button < 0 || button >= MOUSE_BUTTON_COUNT)
+    if (!manager || button < 0 || button >= MOUSE_BUTTON_COUNT || !manager->cs_ready)
         return;
     if (threshold_ms < min_threshold_ms || threshold_ms > max_threshold_ms)
         return;
@@ -1060,7 +1062,7 @@ void debounce_set_threshold(DebounceManager *manager, MouseButton button, uint32
 
 void debounce_apply_preset(DebounceManager *manager, const DebouncePreset *preset)
 {
-    if (!manager || !preset)
+    if (!manager || !preset || !manager->cs_ready)
         return;
 
     EnterCriticalSection(&manager->cs);
@@ -1075,7 +1077,7 @@ void debounce_apply_preset(DebounceManager *manager, const DebouncePreset *prese
 
 bool debounce_matches_preset(DebounceManager *manager, const DebouncePreset *preset)
 {
-    if (!manager || !preset)
+    if (!manager || !preset || !manager->cs_ready)
         return false;
 
     EnterCriticalSection(&manager->cs);
@@ -1091,7 +1093,7 @@ bool debounce_matches_preset(DebounceManager *manager, const DebouncePreset *pre
 
 void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool enabled)
 {
-    if (!manager || button < 0 || button >= MOUSE_BUTTON_COUNT)
+    if (!manager || button < 0 || button >= MOUSE_BUTTON_COUNT || !manager->cs_ready)
         return;
 
     INPUT release = {0};
@@ -1144,7 +1146,7 @@ void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool 
 DebounceButtonConfig debounce_get_button_config(DebounceManager *manager, MouseButton button)
 {
     DebounceButtonConfig config = {0};
-    if (!manager || button < 0 || button >= MOUSE_BUTTON_COUNT)
+    if (!manager || button < 0 || button >= MOUSE_BUTTON_COUNT || !manager->cs_ready)
         return config;
 
     EnterCriticalSection(&manager->cs);
@@ -1157,7 +1159,7 @@ DebounceButtonConfig debounce_get_button_config(DebounceManager *manager, MouseB
 
 void debounce_set_monitored(DebounceManager *manager, MouseButton button, bool monitored)
 {
-    if (!manager || button < 0 || button >= MOUSE_BUTTON_COUNT)
+    if (!manager || button < 0 || button >= MOUSE_BUTTON_COUNT || !manager->cs_ready)
         return;
 
     INPUT release = {0};
@@ -1256,7 +1258,7 @@ bool debounce_any_button_active(DebounceManager *manager)
 
 uint32_t debounce_get_total_blocks(DebounceManager *manager)
 {
-    if (!manager)
+    if (!manager || !manager->cs_ready)
         return 0;
 
     EnterCriticalSection(&manager->cs);
@@ -1282,7 +1284,7 @@ uint32_t debounce_get_dropped_batches(DebounceManager *manager)
 
 uint32_t debounce_get_button_blocks(DebounceManager *manager, MouseButton button)
 {
-    if (!manager || button < 0 || button >= MOUSE_BUTTON_COUNT)
+    if (!manager || button < 0 || button >= MOUSE_BUTTON_COUNT || !manager->cs_ready)
         return 0;
 
     EnterCriticalSection(&manager->cs);
@@ -1307,7 +1309,7 @@ const char *debounce_get_button_name(MouseButton button)
 
 bool debounce_is_any_monitored(DebounceManager *manager)
 {
-    if (!manager)
+    if (!manager || !manager->cs_ready)
         return false;
 
     EnterCriticalSection(&manager->cs);
@@ -1326,7 +1328,7 @@ bool debounce_is_any_monitored(DebounceManager *manager)
 
 void debounce_reset_statistics(DebounceManager *manager)
 {
-    if (!manager)
+    if (!manager || !manager->cs_ready)
         return;
 
     /* A button in the confirm window has a held-back release. Dropping the

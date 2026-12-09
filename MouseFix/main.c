@@ -97,10 +97,27 @@ typedef enum
 	SETTINGS_LOAD_ERROR
 } SettingsLoadStatus;
 
+// What the single-instance hand-off did. A launch that catches an exiting copy
+// must be able to fall through to normal startup, so the result distinguishes
+// "the old copy is still running" from "the old process ended and this one now
+// owns the mutex".
+typedef enum
+{
+	INSTANCE_ACTIVATED, // the old copy got the "already running" balloon
+	INSTANCE_ACQUIRED,  // the old copy exited; g_app.mutex is ours now
+	INSTANCE_FAILED     // the mutex could not be created for another reason
+} InstanceResult;
+
 static AppState g_app = {0};
 
 // Constants
 #define MUTEX_GUID L"{05B95384-625D-491A-A326-94758957C021}"
+/* A second launch retries this long for a copy that is on its way out: the old
+   process keeps the mutex until the very end of wWinMain even though it
+   destroys its window earlier, and a normal exit can spend up to a second on
+   the license thread plus up to two more on a stuck injector. */
+#define INSTANCE_RETRY_ATTEMPTS 12
+#define INSTANCE_RETRY_DELAY_MS 250
 #define INPUT_BOX_CLASS_NAME L"InputBoxClass"
 #define INPUT_BOX_PROMPT_BUFFER_SIZE 128
 #define INPUT_BOX_INPUT_BUFFER_SIZE 32
@@ -123,7 +140,7 @@ static bool RegisterInvisibleClass(const HINSTANCE hInstance);
 static bool InitializeApp(void);
 static void ShutdownApp(void);
 static void ShutdownAppInternal(bool ending_session);
-static bool ActivateExistingInstance(void);
+static InstanceResult ActivateExistingInstance(void);
 static void ShowContextMenu(const HWND hWnd, const int x, const int y);
 static void OpenStorePage(void);
 static void OpenExternalUrl(LPCWSTR url);
@@ -1047,10 +1064,6 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		}
 		return 0;
 
-	case WM_MOUSEFIX_REVIEW:
-		MaybeShowReviewPrompt();
-		return 0;
-
 	case WM_COMMAND:
 		if (LOWORD(wParam) == IDM_ABOUT_OPEN_STORE)
 		{
@@ -1184,6 +1197,11 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 						 (int)config.threshold_ms,
 						 THRESHOLD_MIN_VALUE, THRESHOLD_MAX_VALUE);
 				g_app.modal_depth--;
+				/* The session can end inside the input box's message pump:
+				   teardown has already deleted the debouncer's locks, so the
+				   continuation must not write the threshold. */
+				if (g_app.shut_down)
+					return 0;
 				if (entered)
 				{
 					SetButtonThreshold((MouseButton)button_id, _wtoi(input));
@@ -1361,6 +1379,9 @@ static bool ShowReviewPrompt(void)
 // shown. Never collides with the trial-ended prompt (that one wins).
 static void MaybeShowReviewPrompt(void)
 {
+	if (g_app.shut_down)
+		return;
+
 	ReviewDecisionInput in = {0};
 	in.cumulative_blocks = g_app.cumulative_blocks;
 	in.already_prompted = g_app.review_prompted;
@@ -1379,7 +1400,13 @@ static void MaybeShowReviewPrompt(void)
 		return;
 
 	g_app.review_shown_this_run = true; /* one attempt per run */
-	if (ShowReviewPrompt())
+	bool shown = ShowReviewPrompt();
+	/* WM_ENDSESSION can tear the app down inside the modal dialog's message
+	   pump. The debouncer's critical sections are gone by the time the call
+	   returns, so the continuation must not persist anything. */
+	if (g_app.shut_down)
+		return;
+	if (shown)
 	{
 		g_app.review_prompted = true;
 		SaveSettings();
@@ -1425,20 +1452,52 @@ static void CDECL ShowErrorMessageBox(LPCWSTR message, ...)
 
 // A second launch must hand the request to the copy that already runs instead
 // of vanishing silently. That copy owns the mutex before it registers the
-// window class, so the first lookup can miss it; retry briefly.
-static bool ActivateExistingInstance(void)
+// window class, so the first lookup can miss it.
+//
+// The old process keeps the mutex until the very end of wWinMain even though it
+// destroys its window earlier (Exit can block on the license thread and the
+// injector). A launch that races that window retries the mutex itself, not just
+// the window: if the old process ended first, this function takes over its role
+// and the caller starts normally instead of reporting success and exiting. The
+// stale handle from the first CreateMutexW has to be closed before each retry,
+// or it would keep the named mutex alive and ERROR_ALREADY_EXISTS forever.
+static InstanceResult ActivateExistingInstance(void)
 {
-	for (int attempt = 0; attempt < 3; attempt++)
+	if (g_app.mutex)
 	{
-		Sleep(200);
+		CloseHandle(g_app.mutex);
+		g_app.mutex = NULL;
+	}
+
+	for (int attempt = 0; attempt < INSTANCE_RETRY_ATTEMPTS; attempt++)
+	{
+		Sleep(INSTANCE_RETRY_DELAY_MS);
+
+		// A live window wins: the old copy is neither between CreateWindow and
+		// its message loop nor past DestroyWindow, so the balloon reaches it.
 		HWND existing = FindWindowW(WINDOW_CLASS_NAME, NULL);
 		if (existing)
 		{
 			PostMessageW(existing, WM_MOUSEFIX_SHOW, 0, 0);
-			return true;
+			return INSTANCE_ACTIVATED;
 		}
+
+		SetLastError(0);
+		HANDLE mutex = CreateMutexW(NULL, TRUE, MUTEX_GUID);
+		DWORD error = GetLastError();
+		if (mutex && error != ERROR_ALREADY_EXISTS)
+		{
+			g_app.mutex = mutex;
+			return INSTANCE_ACQUIRED;
+		}
+		if (mutex)
+			CloseHandle(mutex);
+		else if (error != ERROR_ACCESS_DENIED)
+			return INSTANCE_FAILED;
 	}
-	return false;
+
+	OutputDebugStringW(L"MouseFix: another instance runs but its window was not found.\n");
+	return INSTANCE_ACTIVATED;
 }
 
 // Entry point
@@ -1454,19 +1513,25 @@ int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 	// Limit to one instance. An existing mutex, or one that a copy at another
 	// integrity level owns, means another copy is already running: hand the
 	// launch to it instead of starting a second hook.
+	SetLastError(0);
 	g_app.mutex = CreateMutexW(NULL, TRUE, MUTEX_GUID);
 	DWORD mutex_error = GetLastError();
 
 	if (mutex_error == ERROR_ALREADY_EXISTS || mutex_error == ERROR_ACCESS_DENIED)
 	{
-		if (!ActivateExistingInstance())
-			OutputDebugStringW(L"MouseFix: another instance runs but its window was not found.\n");
-		if (g_app.mutex)
+		InstanceResult instance = ActivateExistingInstance();
+		if (instance == INSTANCE_FAILED)
 		{
-			CloseHandle(g_app.mutex);
-			g_app.mutex = NULL;
+			DWORD instance_error = GetLastError();
+			ShowErrorMessageBox(loc_str(LOC_ERR_MUTEX), instance_error);
+			return EXIT_FAILURE;
 		}
-		return EXIT_SUCCESS;
+		if (instance == INSTANCE_ACTIVATED)
+			return EXIT_SUCCESS;
+
+		// INSTANCE_ACQUIRED: the old copy ended while we retried, so the
+		// mutex is ours now. Fall through and start normally instead of
+		// silently doing nothing.
 	}
 
 	if (!g_app.mutex)
