@@ -72,6 +72,10 @@ typedef struct
 	uint64_t last_seen_blocks;     // debouncer total at the last sample
 	bool review_prompted;          // persisted, shown once ever
 	bool review_shown_this_run;    // guard against a double prompt in one run
+	// Reaching the block threshold only marks the prompt as owed; the retry
+	// timer shows it once the user is idle, never from the hook callback.
+	bool review_due;
+	int modal_depth;               // open menus/dialogs: the prompt waits
 	bool trial_expired_notified;   // persisted, one balloon only
 	bool trial_expired_pending;    // balloon still owed; retried once the tray is up
 	bool settings_read_failed;     // warn once the tray is available
@@ -376,11 +380,13 @@ static void ShutdownAppInternal(bool ending_session)
 #endif
 
 	// Stop the deferred-release timer, the tray retry timer, the startup
-	// license timeout and the review re-check
+	// license timeout and the deferred review retry
 	KillTimer(g_app.hWnd, 1);
 	g_app.release_timer_active = false;
 	KillTimer(g_app.hWnd, 2);
 	KillTimer(g_app.hWnd, 3);
+	KillTimer(g_app.hWnd, 4);
+	g_app.review_due = false;
 
 	// The window still exists here, so drop the session notification before
 	// the tray icon and the hook go.
@@ -962,6 +968,20 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			g_app.license_pending = false;
 			KillTimer(hWnd, 3);
 		}
+		else if (wParam == 4 && g_app.review_due)
+		{
+			/* The threshold only owed the prompt. Show it now if the user
+			   is idle; otherwise keep polling, and stop once it was
+			   attempted or can never be shown in this run. */
+			MaybeShowReviewPrompt();
+			if (g_app.review_prompted || g_app.review_shown_this_run ||
+				(!g_app.license_pending &&
+				 g_app.license.state == STORE_LICENSE_EXPIRED))
+			{
+				KillTimer(hWnd, 4);
+				g_app.review_due = false;
+			}
+		}
 		return 0;
 
 	case WM_NOTIFYICON:
@@ -1150,9 +1170,14 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 								loc_button_name(button_id), THRESHOLD_MIN_VALUE, THRESHOLD_MAX_VALUE);
 
 				DebounceButtonConfig config = debounce_get_button_config(&g_app.debounce, (MouseButton)button_id);
-				if (InputBox(prompt, input, _countof(input),
+				/* The input box is modal too, so a deferred prompt stays
+				   deferred until it closes. */
+				g_app.modal_depth++;
+				bool entered = InputBox(prompt, input, _countof(input),
 						 (int)config.threshold_ms,
-						 THRESHOLD_MIN_VALUE, THRESHOLD_MAX_VALUE))
+						 THRESHOLD_MIN_VALUE, THRESHOLD_MAX_VALUE);
+				g_app.modal_depth--;
+				if (entered)
 				{
 					SetButtonThreshold((MouseButton)button_id, _wtoi(input));
 				}
@@ -1225,7 +1250,10 @@ static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 	/* The Store license is read once at startup (see RequestLicenseQuery at init).
 	   Do not re-query here: a per-open Store call was the 0xC0000005 crash path. */
 	SetForegroundWindow(hWnd);
+	/* The menu is a modal surface: the review prompt must wait for it. */
+	g_app.modal_depth++;
 	context_menu_show(&g_app.context_menu, hWnd, x, y, &g_app.debounce, &g_app.license);
+	g_app.modal_depth--;
 }
 
 // Read the license outside the UI thread, once at startup. A Store call that
@@ -1311,7 +1339,10 @@ static bool ShowReviewPrompt(void)
 	cfg.nDefaultButton = 1;
 
 	int result = 0;
+	/* The task dialog is a modal surface: the deferred retry must see it. */
+	g_app.modal_depth++;
 	HRESULT hr = TaskDialogIndirect(&cfg, &result, NULL, NULL);
+	g_app.modal_depth--;
 	if (SUCCEEDED(hr) && result == 1)
 		OpenReviewPage();
 
@@ -1323,15 +1354,19 @@ static bool ShowReviewPrompt(void)
 // shown. Never collides with the trial-ended prompt (that one wins).
 static void MaybeShowReviewPrompt(void)
 {
-	if (g_app.license_pending)
-		return;
-	if (g_app.license.state == STORE_LICENSE_EXPIRED)
-		return;
-
-	ReviewDecisionInput in;
+	ReviewDecisionInput in = {0};
 	in.cumulative_blocks = g_app.cumulative_blocks;
 	in.already_prompted = g_app.review_prompted;
+	in.license_pending = g_app.license_pending;
+	in.expired = g_app.license.state == STORE_LICENSE_EXPIRED;
+	in.any_button_down = debounce_any_button_active(&g_app.debounce);
+	in.any_pending_release = debounce_has_pending_releases(&g_app.debounce);
+	in.modal_open = g_app.modal_depth > 0;
 
+	/* Deferred, not dropped: while the user is busy the retry timer keeps
+	   asking, so the one prompt is spent on an idle moment. */
+	if (!review_gate_can_show(&in))
+		return;
 	if (!review_gate_should_attempt(g_app.review_prompted,
 									g_app.review_shown_this_run, &in))
 		return;
@@ -1354,12 +1389,15 @@ static void AccumulateCumulativeBlocks(void)
 		g_app.cumulative_blocks += (uint64_t)(total - g_app.last_seen_blocks);
 	g_app.last_seen_blocks = total;
 
+	/* The threshold only makes the prompt owed. It is shown later, from the
+	   retry timer, once the user is idle; never from this hook callback. */
 	if (!g_app.review_prompted && !g_app.review_shown_this_run &&
-		!g_app.license_pending &&
-		g_app.license.state != STORE_LICENSE_EXPIRED &&
+		!g_app.review_due &&
 		g_app.cumulative_blocks >= REVIEW_BLOCK_THRESHOLD)
 	{
-		PostMessage(g_app.hWnd, WM_MOUSEFIX_REVIEW, 0, 0);
+		g_app.review_due = true;
+		if (!SetTimer(g_app.hWnd, 4, 1000, NULL))
+			g_app.review_due = false;
 	}
 }
 
@@ -1372,7 +1410,10 @@ static void CDECL ShowErrorMessageBox(LPCWSTR message, ...)
 	StringCchVPrintf(buffer, ARRAYSIZE(buffer), message, args);
 	va_end(args);
 
+	/* The message box is modal: a deferred review prompt waits for it. */
+	g_app.modal_depth++;
 	MessageBox(NULL, buffer, L"MouseFix", MB_OK | MB_ICONERROR);
+	g_app.modal_depth--;
 }
 
 // A second launch must hand the request to the copy that already runs instead

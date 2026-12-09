@@ -160,6 +160,9 @@ bool debounce_is_any_monitored(DebounceManager *manager);
 void debounce_reset_statistics(DebounceManager *manager);
 void debounce_check_deferred_releases(DebounceManager *manager);
 bool debounce_has_pending_releases(DebounceManager *manager);
+/* True while any button is mid-gesture: not IDLE, or holding a gated release
+   or a replay. The review prompt waits for false so it never interrupts. */
+bool debounce_any_button_active(DebounceManager *manager);
 bool debounce_inject_events(DebounceManager *manager, const INPUT *inputs, const MouseButton *buttons, int count);
 /* Finish one injected batch: the worker and the unit tests share this so both
    apply the same replay-inflight and failure-reset rules. Takes the lock. */

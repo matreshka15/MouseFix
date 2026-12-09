@@ -496,6 +496,29 @@ int main(void)
         CHECK(!debounce_has_pending_releases(&m), "has_pending false after cleanup");
     }
 
+    /* The review prompt is deferred while any button is mid-gesture, so a
+       dragged selection or a held release is never interrupted. */
+    TEST("Any-button activity tells the review gate the user is busy");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "activity init");
+        CHECK(!debounce_any_button_active(&m), "idle manager is not busy");
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
+        CHECK(debounce_any_button_active(&m), "held button is busy");
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_IDLE;
+        m.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_CONFIRMING;
+        CHECK(debounce_any_button_active(&m), "confirming button is busy");
+        m.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_IDLE;
+        m.buttons[MOUSE_BUTTON_MIDDLE].upGated = true;
+        CHECK(debounce_any_button_active(&m), "gated release is busy");
+        m.buttons[MOUSE_BUTTON_MIDDLE].upGated = false;
+        m.buttons[MOUSE_BUTTON_X1].replayInflight = true;
+        CHECK(debounce_any_button_active(&m), "replay in flight is busy");
+        m.buttons[MOUSE_BUTTON_X1].replayInflight = false;
+        CHECK(!debounce_any_button_active(&m), "back to idle is not busy");
+        debounce_cleanup(&m);
+    }
+
     /* Test 17: Store license mapping - trial / full / expired / unknown. */
     TEST("Store license state mapping");
     CHECK(store_license_resolve(true, true, true) == STORE_LICENSE_TRIAL, "Active trial maps to TRIAL");
@@ -567,6 +590,29 @@ int main(void)
         ReviewDecisionInput in = {0};
         in.cumulative_blocks = 0;
         CHECK(!review_should_prompt(&in), "zero blocks stays quiet");
+    }
+
+    /* The prompt must wait for an idle moment: only then is the one prompt
+       not wasted on a menu, a dialog or a held button. */
+    TEST("Review gate waits for an idle moment");
+    {
+        ReviewDecisionInput in = {0};
+        in.cumulative_blocks = REVIEW_BLOCK_THRESHOLD;
+        CHECK(review_gate_can_show(&in), "idle with enough blocks can show");
+        in.modal_open = true;
+        CHECK(!review_gate_can_show(&in), "open menu or dialog blocks");
+        in.modal_open = false; in.any_button_down = true;
+        CHECK(!review_gate_can_show(&in), "held button blocks");
+        in.any_button_down = false; in.any_pending_release = true;
+        CHECK(!review_gate_can_show(&in), "held release blocks");
+        in.any_pending_release = false; in.license_pending = true;
+        CHECK(!review_gate_can_show(&in), "license query blocks");
+        in.license_pending = false; in.expired = true;
+        CHECK(!review_gate_can_show(&in), "expired trial blocks");
+        in.expired = false; in.already_prompted = true;
+        CHECK(!review_gate_can_show(&in), "already prompted stays quiet");
+        in.already_prompted = false; in.cumulative_blocks = REVIEW_BLOCK_THRESHOLD - 1;
+        CHECK(!review_gate_can_show(&in), "below the threshold stays quiet");
     }
 
     /* Test 22: Precision touchpad duplicate down, Smart Drag off.

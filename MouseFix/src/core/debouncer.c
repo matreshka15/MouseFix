@@ -971,6 +971,28 @@ bool debounce_has_pending_releases(DebounceManager *manager)
     return pending;
 }
 
+/* True while any button is mid-gesture. The review prompt uses this to wait
+   for a genuinely idle moment instead of opening over a drag. */
+bool debounce_any_button_active(DebounceManager *manager)
+{
+    if (!manager || !manager->cs_ready)
+        return false;
+
+    EnterCriticalSection(&manager->cs);
+    bool active = false;
+    for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+    {
+        const ButtonDebounceData *data = &manager->buttons[i];
+        if (data->state != BTN_STATE_IDLE || data->upGated || data->replayInflight)
+        {
+            active = true;
+            break;
+        }
+    }
+    LeaveCriticalSection(&manager->cs);
+    return active;
+}
+
 uint32_t debounce_get_total_blocks(DebounceManager *manager)
 {
     if (!manager)
