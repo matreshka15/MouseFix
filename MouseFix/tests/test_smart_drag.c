@@ -66,6 +66,13 @@ static bool deny_injection(LONG x, LONG y)
     return false;
 }
 
+static uint64_t g_fake_target_now_ms = 0;
+
+static uint64_t fake_target_now_ms(void)
+{
+    return g_fake_target_now_ms;
+}
+
 /* Signalled by slow_worker when it is about to exit, so the lifecycle test
    waits for the exit instead of sleeping for a guessed duration. */
 static HANDLE g_slow_worker_done = NULL;
@@ -2374,6 +2381,49 @@ int main(void)
     CHECK(!input_target_level_allowed(0x2000, 0x3000), "high target from medium");
     CHECK(!input_target_level_allowed(0, 0x2000), "unknown current level is unsafe");
     CHECK(!input_target_level_allowed(0x2000, 0), "unknown target level is unsafe");
+
+    TEST("Target integrity cache expires after one second");
+    input_target_set_clock(fake_target_now_ms);
+    input_target_reset_cache();
+    g_fake_target_now_ms = 1000;
+    input_target_cache_store(4242, 0x2000, 1000);
+    {
+        DWORD level = 0;
+        CHECK(input_target_cache_lookup(4242, 1999, &level) && level == 0x2000,
+              "hit inside TTL");
+        CHECK(!input_target_cache_lookup(4242, 2001, &level), "miss after TTL");
+    }
+    input_target_set_clock(NULL);
+    input_target_reset_cache();
+
+    TEST("Target integrity cache is keyed by pid");
+    input_target_set_clock(fake_target_now_ms);
+    input_target_reset_cache();
+    g_fake_target_now_ms = 2000;
+    input_target_cache_store(4242, 0x2000, 2000);
+    input_target_cache_store(4343, 0x3000, 2000);
+    {
+        DWORD level = 0;
+        CHECK(input_target_cache_lookup(4242, 2000, &level) && level == 0x2000,
+              "4242 keeps its own level");
+        CHECK(input_target_cache_lookup(4343, 2000, &level) && level == 0x3000,
+              "4343 keeps its own level");
+    }
+    input_target_set_clock(NULL);
+    input_target_reset_cache();
+
+    TEST("Target integrity cache reset clears entries");
+    input_target_set_clock(fake_target_now_ms);
+    input_target_reset_cache();
+    g_fake_target_now_ms = 3000;
+    input_target_cache_store(4242, 0x2000, 3000);
+    input_target_reset_cache();
+    {
+        DWORD level = 0;
+        CHECK(!input_target_cache_lookup(4242, 3000, &level), "reset clears the entry");
+    }
+    input_target_set_clock(NULL);
+    input_target_reset_cache();
 
     TEST("Unsafe target passes a long-press release");
     debounce_reset_statistics(&manager);
