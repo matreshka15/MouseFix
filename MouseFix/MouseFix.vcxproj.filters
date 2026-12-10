@@ -41,6 +41,9 @@
     <ClInclude Include="src\ui\shell_worker.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\utils\counter_accumulator.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="MouseFix.rc">

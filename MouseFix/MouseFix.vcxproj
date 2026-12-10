@@ -238,6 +238,7 @@
     <ClInclude Include="src\ui\shell_worker.h" />
     <ClInclude Include="src\ui\ui_geometry.h" />
     <ClInclude Include="src\ui\tray_icon.h" />
+    <ClInclude Include="src\utils\counter_accumulator.h" />
     <ClInclude Include="src\utils\localization.h" />
     <ClInclude Include="src\utils\logger.h" />
     <ClInclude Include="src\utils\review_gate.h" />

@@ -11,6 +11,7 @@
 #include "../src/ui/context_menu.h"
 #include "../src/utils/localization.h"
 #include "../src/utils/store_license.h"
+#include "../src/utils/counter_accumulator.h"
 #include "../src/utils/settings_store.h"
 #include "../src/core/input_target.h"
 #include "../src/ui/shell_worker.h"
@@ -701,11 +702,27 @@ int main(void)
     CHECK(store_license_resolve(false, true, false) == STORE_LICENSE_UNKNOWN, "Failed query maps to UNKNOWN");
 
     /* Startup license query gives up after the timeout so a hung Store call
-       cannot keep the review prompt blocked forever. */
-    TEST("Startup license query times out");
-    CHECK(!store_license_startup_query_expired(14999, 0, 15000), "not expired before 15s");
-    CHECK(store_license_startup_query_expired(15000, 0, 15000), "expired at 15s");
-    CHECK(store_license_startup_query_expired(20000, 5000, 15000), "expired after 15s");
+       cannot keep the review prompt blocked forever. This is the same state
+       machine the production WM_TIMER case 3 uses. */
+    TEST("Startup license query watch gives up after 15s");
+    {
+        StoreQueryWatch watch = {false, 0};
+        store_query_watch_begin(&watch, 1000);
+        CHECK(!store_query_watch_should_give_up(&watch, 15999, 15000), "still waiting before 15s");
+        CHECK(store_query_watch_should_give_up(&watch, 16000, 15000), "gives up at 15s");
+        store_query_watch_end(&watch);
+        CHECK(!store_query_watch_should_give_up(&watch, 99000, 15000), "an answered query never gives up");
+        store_query_watch_begin(&watch, 5000);
+        CHECK(store_query_watch_should_give_up(&watch, 20000, 15000), "gives up relative to its own start");
+    }
+
+    TEST("Cumulative block accounting survives a statistics reset");
+    {
+        CHECK(cumulative_blocks_next(0, 0, 5) == 5, "fresh run counts five");
+        CHECK(cumulative_blocks_next(5, 5, 7) == 7, "only the new blocks are added");
+        CHECK(cumulative_blocks_next(7, 100, 3) == 7, "a statistics reset adds nothing");
+        CHECK(cumulative_blocks_next(7, 3, 6) == 10, "counting resumes after the reset baseline");
+    }
 
     /* The old 32-char buffer truncated the English trial label (37 chars
        before the terminator). Both languages must fit the 64-char buffer. */

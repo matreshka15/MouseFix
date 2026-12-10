@@ -31,6 +31,7 @@
 #include "src/utils/logger.h"
 #include "src/utils/localization.h"
 #include "src/utils/store_license.h"
+#include "src/utils/counter_accumulator.h"
 #include "src/utils/settings_store.h"
 #include "src/utils/review_prompt.h"
 #include "src/utils/review_gate.h"
@@ -76,7 +77,7 @@ typedef struct
 
 	// Store license and review state, filled in asynchronously at startup.
 	StoreLicenseInfo license;
-	bool license_pending;
+	StoreQueryWatch license_watch;  // the startup query, pending until answered or timed out
 	HANDLE license_thread;
 	uint64_t cumulative_blocks;    // filtered clicks, survives "Reset Statistics"
 	uint64_t last_seen_blocks;     // debouncer total at the last sample
@@ -1217,12 +1218,18 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		{
 			RequestTrayAdd(false);
 		}
-		else if (wParam == 3 && g_app.license_pending)
+		else if (wParam == 3 && g_app.license_watch.pending)
 		{
 			/* Store never answered: stop blocking the UI. The state stays
-			   UNKNOWN (fail-open full); a late result may still update it. */
-			g_app.license_pending = false;
-			KillTimer(hWnd, 3);
+			   UNKNOWN (fail-open full); a late result may still update it.
+			   This is the same pure decision the unit test pins. */
+			if (store_query_watch_should_give_up(&g_app.license_watch,
+												 GetTickCount64(),
+												 LICENSE_STARTUP_QUERY_TIMEOUT_MS))
+			{
+				store_query_watch_end(&g_app.license_watch);
+				KillTimer(hWnd, 3);
+			}
 		}
 		else if (wParam == 4 && g_app.review_due)
 		{
@@ -1231,7 +1238,7 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			   attempted or can never be shown in this run. */
 			MaybeShowReviewPrompt();
 			if (g_app.review_prompted || g_app.review_shown_this_run ||
-				(!g_app.license_pending &&
+				(!g_app.license_watch.pending &&
 				 g_app.license.state == STORE_LICENSE_EXPIRED))
 			{
 				KillTimer(hWnd, 4);
@@ -1268,9 +1275,9 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 	case WM_MOUSEFIX_LICENSE:
 		{
 			KillTimer(g_app.hWnd, 3);
+			store_query_watch_end(&g_app.license_watch);
 			g_app.license.state = (StoreLicenseState)wParam;
 			g_app.license.days_remaining = (int)lParam;
-			g_app.license_pending = false;
 
 			if (g_app.license_thread && WaitForSingleObject(g_app.license_thread, 0) == WAIT_OBJECT_0)
 			{
@@ -1537,10 +1544,10 @@ static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 // block the review prompt forever.
 static void RequestLicenseQuery(void)
 {
-	if (g_app.license_pending)
+	if (g_app.license_watch.pending)
 		return;
 
-	g_app.license_pending = true;
+	store_query_watch_begin(&g_app.license_watch, GetTickCount64());
 	SetTimer(g_app.hWnd, 3, LICENSE_STARTUP_QUERY_TIMEOUT_MS, NULL);
 
 	HANDLE worker = CreateThread(NULL, 0, LicenseQueryThread, NULL, 0, NULL);
@@ -1551,7 +1558,7 @@ static void RequestLicenseQuery(void)
 	}
 
 	// A failed query is the existing fail-open path: keep filtering.
-	g_app.license_pending = false;
+	store_query_watch_end(&g_app.license_watch);
 	g_app.license.state = STORE_LICENSE_UNKNOWN;
 	g_app.license.days_remaining = 0;
 	PostMessage(g_app.hWnd, WM_MOUSEFIX_LICENSE,
@@ -1630,7 +1637,7 @@ static void MaybeShowReviewPrompt(void)
 	ReviewDecisionInput in = {0};
 	in.cumulative_blocks = g_app.cumulative_blocks;
 	in.already_prompted = g_app.review_prompted;
-	in.license_pending = g_app.license_pending;
+	in.license_pending = g_app.license_watch.pending;
 	in.expired = g_app.license.state == STORE_LICENSE_EXPIRED;
 	in.any_button_down = debounce_any_button_active(&g_app.debounce);
 	in.any_pending_release = debounce_has_pending_releases(&g_app.debounce);
@@ -1664,8 +1671,9 @@ static void MaybeShowReviewPrompt(void)
 static void AccumulateCumulativeBlocks(void)
 {
 	uint32_t total = debounce_get_total_blocks(&g_app.debounce);
-	if (total >= g_app.last_seen_blocks)
-		g_app.cumulative_blocks += (uint64_t)(total - g_app.last_seen_blocks);
+	g_app.cumulative_blocks = cumulative_blocks_next(g_app.cumulative_blocks,
+													 g_app.last_seen_blocks,
+													 total);
 	g_app.last_seen_blocks = total;
 
 	/* The threshold only makes the prompt owed. It is shown later, from the
