@@ -3,6 +3,11 @@
 #include <windows.h>
 #include <stdbool.h>
 
+/* OWNERSHIP: tray_icon_init runs on the UI thread because LoadIconMetric and
+   RegisterWindowMessage are process-local and cheap. After shell_worker_init
+   only the shell worker calls the other tray_icon_* functions: the UI thread
+   owns the low-level mouse hook and must never block on the Shell. */
+
 // Tray icon manager
 typedef struct
 {

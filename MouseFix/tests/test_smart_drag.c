@@ -3,15 +3,17 @@
 #include <strsafe.h>
 #include "../src/core/debouncer.h"
 #include "../src/core/settings_migration.h"
-#include "../src/utils/review_prompt.h"
 #include "../src/utils/review_gate.h"
 #include "../src/ui/ui_geometry.h"
 #include "../src/ui/tray_icon.h"
+#include "../menu_ids.h"
 #include "../src/ui/context_menu.h"
 #include "../src/utils/localization.h"
 #include "../src/utils/store_license.h"
+#include "../src/utils/counter_accumulator.h"
 #include "../src/utils/settings_store.h"
 #include "../src/core/input_target.h"
+#include "../src/ui/shell_worker.h"
 
 typedef struct
 {
@@ -64,6 +66,13 @@ static bool deny_injection(LONG x, LONG y)
     return false;
 }
 
+static uint64_t g_fake_target_now_ms = 0;
+
+static uint64_t fake_target_now_ms(void)
+{
+    return g_fake_target_now_ms;
+}
+
 /* Signalled by slow_worker when it is about to exit, so the lifecycle test
    waits for the exit instead of sleeping for a guessed duration. */
 static HANDLE g_slow_worker_done = NULL;
@@ -103,6 +112,55 @@ static UINT WINAPI stub_send_capture(UINT c, LPINPUT p, int s)
 static void clear_queue(DebounceManager *manager)
 {
     manager->inject_count = 0;
+}
+
+/* Records the jobs a shell worker executor runs, in execution order. */
+typedef struct
+{
+    ShellJob jobs[16];
+    int count;
+} FakeExecutor;
+
+static void fake_executor(void *context, const ShellJob *job)
+{
+    FakeExecutor *fake = (FakeExecutor *)context;
+    if (fake->count < (int)(sizeof(fake->jobs) / sizeof(fake->jobs[0])))
+        fake->jobs[fake->count] = *job;
+    fake->count++;
+}
+
+static void blocking_executor(void *context, const ShellJob *job)
+{
+    (void)job;
+    WaitForSingleObject((HANDLE)context, INFINITE);
+}
+
+/* Records jobs, signals when the first one starts, and holds every job until
+   the gate opens: lets a test observe the worker mid-batch. */
+typedef struct
+{
+    FakeExecutor fake;
+    HANDLE entered;
+    HANDLE gate;
+} GatedExecutor;
+
+static void gated_executor(void *context, const ShellJob *job)
+{
+    GatedExecutor *gated = (GatedExecutor *)context;
+    if (gated->fake.count < (int)(sizeof(gated->fake.jobs) / sizeof(gated->fake.jobs[0])))
+        gated->fake.jobs[gated->fake.count] = *job;
+    gated->fake.count++;
+    if (gated->fake.count == 1)
+        SetEvent(gated->entered);
+    WaitForSingleObject(gated->gate, INFINITE);
+}
+
+static ShellJob make_shell_job(ShellJobKind kind)
+{
+    ShellJob job;
+    memset(&job, 0, sizeof(job));
+    job.kind = kind;
+    return job;
 }
 
 #define TEST(name) \
@@ -586,9 +644,31 @@ int main(void)
     {
         DebounceManager m;
         debounce_init(&m);
+        m.send_input = stub_send_capture;               /* never touch real input */
+        captured_count = 0;
         debounce_cleanup(&m);
         debounce_flush_all_ups(&m);
         CHECK(!debounce_has_pending_releases(&m), "has_pending false after cleanup");
+    }
+
+    /* A worker that exits between main's stop timeout and the cleanup's
+       second stop can still have held buttons: cleanup must flush them before
+       it frees the event/locks the flush path uses. */
+    TEST("Cleanup flushes held buttons after a late worker exit");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "cleanup flush init");
+        clear_queue(&m);
+        m.send_input = stub_send_capture;               /* never touch real input */
+        captured_count = 0;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
+
+        HANDLE gate = CreateEventW(NULL, TRUE, TRUE, NULL);  /* worker just exited */
+        m.inject_thread = gate;                              /* fake thread handle */
+        debounce_cleanup(&m);
+
+        CHECK(captured_count == MOUSE_BUTTON_COUNT - 1, "one UP per button is sent");
+        CHECK(m.inject_thread == NULL, "the stopped worker handle is closed");
     }
 
     /* The review prompt is deferred while any button is mid-gesture, so a
@@ -623,11 +703,27 @@ int main(void)
     CHECK(store_license_resolve(false, true, false) == STORE_LICENSE_UNKNOWN, "Failed query maps to UNKNOWN");
 
     /* Startup license query gives up after the timeout so a hung Store call
-       cannot keep the review prompt blocked forever. */
-    TEST("Startup license query times out");
-    CHECK(!store_license_startup_query_expired(14999, 0, 15000), "not expired before 15s");
-    CHECK(store_license_startup_query_expired(15000, 0, 15000), "expired at 15s");
-    CHECK(store_license_startup_query_expired(20000, 5000, 15000), "expired after 15s");
+       cannot keep the review prompt blocked forever. This is the same state
+       machine the production WM_TIMER case 3 uses. */
+    TEST("Startup license query watch gives up after 15s");
+    {
+        StoreQueryWatch watch = {false, 0};
+        store_query_watch_begin(&watch, 1000);
+        CHECK(!store_query_watch_should_give_up(&watch, 15999, 15000), "still waiting before 15s");
+        CHECK(store_query_watch_should_give_up(&watch, 16000, 15000), "gives up at 15s");
+        store_query_watch_end(&watch);
+        CHECK(!store_query_watch_should_give_up(&watch, 99000, 15000), "an answered query never gives up");
+        store_query_watch_begin(&watch, 5000);
+        CHECK(store_query_watch_should_give_up(&watch, 20000, 15000), "gives up relative to its own start");
+    }
+
+    TEST("Cumulative block accounting survives a statistics reset");
+    {
+        CHECK(cumulative_blocks_next(0, 0, 5) == 5, "fresh run counts five");
+        CHECK(cumulative_blocks_next(5, 5, 7) == 7, "only the new blocks are added");
+        CHECK(cumulative_blocks_next(7, 100, 3) == 7, "a statistics reset adds nothing");
+        CHECK(cumulative_blocks_next(7, 3, 6) == 10, "counting resumes after the reset baseline");
+    }
 
     /* The old 32-char buffer truncated the English trial label (37 chars
        before the terminator). Both languages must fit the 64-char buffer. */
@@ -661,6 +757,29 @@ int main(void)
         loc_set_language(-1);
     }
 
+    TEST("Filtering controls are only available while the trial is active");
+    CHECK(context_menu_filtering_available(STORE_LICENSE_FULL), "full: filtering on");
+    CHECK(context_menu_filtering_available(STORE_LICENSE_TRIAL), "trial: filtering on");
+    CHECK(context_menu_filtering_available(STORE_LICENSE_UNKNOWN), "unknown: fail-open on");
+    CHECK(!context_menu_filtering_available(STORE_LICENSE_EXPIRED), "expired: filtering off");
+
+    TEST("Expired-trial menu commands are identified");
+    CHECK(context_menu_is_filtering_command(IDM_TOGGLE_LEFT), "button toggle is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_THRESHOLD_BASE + 1), "quick threshold is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_THRESHOLD_CUSTOM_BASE + 0), "custom threshold is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_PRESET_DEFAULT), "preset is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_SMART_DRAG_BASE + 0), "smart drag is a filtering command");
+    CHECK(!context_menu_is_filtering_command(IDM_EXIT), "exit is not a filtering command");
+    CHECK(!context_menu_is_filtering_command(IDM_ABOUT_OPEN_STORE), "store is not a filtering command");
+
+    TEST("Quick threshold menu derives from the preset table");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_LEFT, 0) == 40, "left strict");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_LEFT, 1) == 50, "left default");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_LEFT, 2) == 60, "left office");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_WHEEL, 0) == 20, "wheel strict");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_WHEEL, 1) == 30, "wheel default");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_WHEEL, 2) == 35, "wheel office");
+
     /* Test 18: Review trigger - block count threshold. */
     TEST("Review trigger: 199 blocks no, 200 blocks yes");
     {
@@ -670,6 +789,11 @@ int main(void)
         in.cumulative_blocks = 200;
         CHECK(review_should_prompt(&in), "200 blocks prompts");
     }
+
+    TEST("Review prompt does not default to opening the Store");
+    CHECK(review_prompt_default_button() == 2, "No thanks is the default button");
+    CHECK(review_prompt_default_button() != 1, "Rate now is not the default");
+    CHECK(review_prompt_allows_escape(), "Esc can dismiss the prompt");
 
     /* Test 19: Review trigger - already prompted never fires again. */
     TEST("Review trigger: already prompted is silent");
@@ -1726,15 +1850,73 @@ int main(void)
         clear_queue(&m);
         m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
         m.buttons[MOUSE_BUTTON_LEFT].replayInflight = true;
+        m.buttons[MOUSE_BUTTON_LEFT].wheelDirection = 3; /* recovered buttons reset it */
         m.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_CONFIRMING;
         m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued = true;
-        debounce_recover_from_lost_input(&m);
+        m.buttons[MOUSE_BUTTON_WHEEL].wheelDirection = 1; /* idle pseudo-button keeps it */
+        CHECK(debounce_recover_from_lost_input(&m), "all UPs queued");
         CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "left reset to IDLE");
         CHECK(m.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE, "right reset to IDLE");
         CHECK(!m.buttons[MOUSE_BUTTON_LEFT].replayInflight, "inflight flag cleared");
         CHECK(!m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued, "queued release gate cleared");
         CHECK(m.inject_count >= 2, "one UP queued per held button");
         CHECK(m.inject_count <= MOUSE_BUTTON_COUNT, "no UP for idle buttons");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].wheelDirection == 0,
+              "recovered button clears its wheel baseline");
+        CHECK(m.buttons[MOUSE_BUTTON_WHEEL].wheelDirection == 1,
+              "idle wheel keeps its reversal baseline");
+        debounce_cleanup(&m);
+    }
+
+    TEST("Lost-input recovery retries when the inject queue is full");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "recovery retry init");
+        clear_queue(&m);
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
+        m.inject_count = DEBOUNCE_INJECT_QUEUE_CAP;      /* worker is stuck */
+        CHECK(!debounce_recover_from_lost_input(&m),
+              "recovery reports the deferred batch");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED,
+              "state is kept while the queue is full");
+        CHECK(debounce_has_pending_releases(&m), "the release timer stays armed");
+
+        clear_queue(&m);                                 /* worker drained */
+        debounce_check_deferred_releases(&m);
+        CHECK(m.inject_count >= 1, "the UP is queued on the retry");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "the button is released after the retry");
+        CHECK(!m.recoveryPending, "the pending flag is cleared");
+        debounce_cleanup(&m);
+    }
+
+    TEST("A drag press during a queued release is replayed after it");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "queued drag replay init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 6000000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 6000000 - 151000;
+        m.buttons[MOUSE_BUTTON_LEFT].releaseWasDrag = true;
+        debounce_check_deferred_releases(&m);            /* queues the release */
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "the release is queued");
+
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.is_down = true;
+        down.timestamp = m.test_time_us + 100000;
+        CHECK(debounce_process_event(&m, &down),
+              "the press is swallowed and replayed");
+        CHECK(m.inject_count == 3, "release then replay up+down are queued");
+        CHECK(m.inject_queue[0].kind == DEBOUNCE_INJECT_PENDING_RELEASE,
+              "release first");
+        CHECK(m.inject_queue[2].kind == DEBOUNCE_INJECT_REPLAY_END,
+              "replay last");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED,
+              "the replayed press owns the button");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].replayInflight, "the replay is in flight");
         debounce_cleanup(&m);
     }
 
@@ -2059,6 +2241,9 @@ int main(void)
            thread object as well so cleanup cannot race those last
            instructions. */
         WaitForSingleObject(lifecycle.inject_thread, 2000);
+        /* Cleanup's late-flush branch now injects through send_input; keep the
+           test off the real SendInput path. */
+        lifecycle.send_input = stub_send_capture;
         debounce_cleanup(&lifecycle);
         CHECK(lifecycle.inject_thread == NULL, "handle closes after the worker exits");
         CHECK(lifecycle.inject_event == NULL, "event closes after the worker exits");
@@ -2069,12 +2254,205 @@ int main(void)
         g_slow_worker_done = NULL;
     }
 
+    TEST("Shell worker runs jobs in submit order");
+    {
+        ShellWorker worker = {0};
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+
+        ShellJob tooltip = make_shell_job(SHELL_JOB_TRAY_TOOLTIP);
+        StringCchCopyW(tooltip.a, SHELL_TEXT_CAP, L"tip");
+        ShellJob balloon = make_shell_job(SHELL_JOB_BALLOON);
+        StringCchCopyW(balloon.a, SHELL_TEXT_CAP, L"title");
+        StringCchCopyW(balloon.b, SHELL_TEXT_CAP, L"body");
+        balloon.balloon_flags = NIIF_INFO;
+        ShellJob open_url = make_shell_job(SHELL_JOB_OPEN_URL);
+        StringCchCopyW(open_url.a, SHELL_TEXT_CAP, L"https://example.invalid/");
+
+        /* Hold the queue lock while submitting so all three jobs are queued
+           before the worker can start: this asserts submit order, not how the
+           scheduler interleaves batches. */
+        EnterCriticalSection(&worker.cs);
+        CHECK(shell_worker_submit(&worker, &tooltip), "tooltip queued");
+        CHECK(shell_worker_submit(&worker, &balloon), "balloon queued");
+        CHECK(shell_worker_submit(&worker, &open_url), "open-url queued");
+        LeaveCriticalSection(&worker.cs);
+
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+
+        CHECK(fake.count == 3, "all three jobs ran");
+        CHECK(fake.jobs[0].kind == SHELL_JOB_TRAY_TOOLTIP &&
+                  wcscmp(fake.jobs[0].a, L"tip") == 0,
+              "tooltip ran first");
+        CHECK(fake.jobs[1].kind == SHELL_JOB_BALLOON &&
+                  wcscmp(fake.jobs[1].a, L"title") == 0 &&
+                  wcscmp(fake.jobs[1].b, L"body") == 0,
+              "balloon ran second");
+        CHECK(fake.jobs[1].balloon_flags == NIIF_INFO, "balloon flags survived");
+        CHECK(fake.jobs[2].kind == SHELL_JOB_OPEN_URL &&
+                  wcscmp(fake.jobs[2].a, L"https://example.invalid/") == 0,
+              "open-url ran third");
+    }
+
+    TEST("Shell worker drains queued jobs on stop");
+    {
+        ShellWorker worker = {0};
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+
+        ShellJob first = make_shell_job(SHELL_JOB_TRAY_REMOVE);
+        ShellJob second = make_shell_job(SHELL_JOB_TRAY_REMOVE);
+        /* Both jobs are queued before stop can be observed, so the test is
+           about the drain contract, not a submit/stop scheduling race. */
+        EnterCriticalSection(&worker.cs);
+        CHECK(shell_worker_submit(&worker, &first), "first remove queued");
+        CHECK(shell_worker_submit(&worker, &second), "second remove queued");
+        LeaveCriticalSection(&worker.cs);
+
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+        CHECK(fake.count == 2, "both queued jobs ran before the join");
+    }
+
+    TEST("Shell worker drains jobs queued before a timed-out stop");
+    {
+        GatedExecutor gated = {0};
+        gated.entered = CreateEventW(NULL, TRUE, FALSE, NULL);
+        gated.gate = CreateEventW(NULL, TRUE, FALSE, NULL);
+        CHECK(gated.entered != NULL && gated.gate != NULL, "test events");
+
+        ShellWorker worker = {0};
+        CHECK(shell_worker_init(&worker, gated_executor, &gated), "worker init");
+        ShellJob first = make_shell_job(SHELL_JOB_TRAY_ADD);
+        CHECK(shell_worker_submit(&worker, &first), "running job queued");
+        CHECK(WaitForSingleObject(gated.entered, 2000) == WAIT_OBJECT_0,
+              "executor is running the first job");
+
+        /* Queue two more while the worker is busy, then stop while it is still
+           blocked in the executor: these two jobs were queued before the stop
+           and must run before the join (regression: the loop used to break
+           after the in-flight batch and drop them). */
+        ShellJob second = make_shell_job(SHELL_JOB_TRAY_REMOVE);
+        ShellJob third = make_shell_job(SHELL_JOB_OPEN_URL);
+        StringCchCopyW(third.a, SHELL_TEXT_CAP, L"https://example.invalid/");
+        CHECK(shell_worker_submit(&worker, &second), "second job queued");
+        CHECK(shell_worker_submit(&worker, &third), "third job queued");
+        CHECK(!shell_worker_stop(&worker, 10), "stop times out while the batch runs");
+
+        SetEvent(gated.gate);
+        CHECK(shell_worker_stop(&worker, 2000), "second stop joins");
+        CHECK(gated.fake.count == 3, "jobs queued before the stop were drained");
+        CloseHandle(gated.entered);
+        CloseHandle(gated.gate);
+    }
+
+    TEST("Shell worker rejects submit when the queue is full");
+    {
+        ShellWorker worker = {0};
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+
+        /* Hold the queue lock on this thread so the worker cannot drain while
+           the queue fills; otherwise the overflow is a scheduling race. This
+           is the same state as a worker stalled inside a slow executor. */
+        EnterCriticalSection(&worker.cs);
+        ShellJob job = make_shell_job(SHELL_JOB_OPEN_URL);
+        StringCchCopyW(job.a, SHELL_TEXT_CAP, L"https://example.invalid/");
+        int accepted = 0;
+        for (int i = 0; i < SHELL_WORKER_QUEUE_CAP; i++)
+            accepted += shell_worker_submit(&worker, &job) ? 1 : 0;
+        CHECK(accepted == SHELL_WORKER_QUEUE_CAP, "a full queue accepts CAP jobs");
+        CHECK(!shell_worker_submit(&worker, &job), "overflow rejected");
+        LeaveCriticalSection(&worker.cs);
+
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+        CHECK(fake.count == SHELL_WORKER_QUEUE_CAP, "every queued job ran");
+    }
+
+    TEST("Shell worker stop timeout keeps resources");
+    {
+        HANDLE gate = CreateEventW(NULL, TRUE, FALSE, NULL);
+        CHECK(gate != NULL, "blocking gate");
+        ShellWorker worker = {0};
+        CHECK(shell_worker_init(&worker, blocking_executor, gate), "worker init");
+        ShellJob job = make_shell_job(SHELL_JOB_TRAY_ADD);
+        CHECK(shell_worker_submit(&worker, &job), "job queued");
+
+        CHECK(!shell_worker_stop(&worker, 10), "stop times out while executor blocks");
+        CHECK(worker.started, "timed-out worker is still started");
+        CHECK(worker.thread != NULL, "thread handle is kept");
+        CHECK(worker.event != NULL, "event handle is kept");
+        CHECK(worker.cs_ready, "critical section is kept");
+
+        SetEvent(gate);
+        CHECK(shell_worker_stop(&worker, 2000), "second stop joins");
+        CHECK(!worker.started, "joined worker is not started");
+        CHECK(worker.thread == NULL, "thread handle is released");
+        CHECK(worker.event == NULL, "event handle is released");
+        CHECK(!worker.cs_ready, "critical section is released");
+        CloseHandle(gate);
+    }
+
+    TEST("Shell worker rejects submit after stop");
+    {
+        ShellWorker worker = {0};
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+
+        ShellJob job = make_shell_job(SHELL_JOB_TRAY_ADD);
+        CHECK(!shell_worker_submit(&worker, &job), "no submit after stop");
+        CHECK(fake.count == 0, "rejected job never ran");
+    }
+
     TEST("Integrity levels only allow equal or lower targets");
     CHECK(input_target_level_allowed(0x2000, 0x1000), "low target from medium");
     CHECK(input_target_level_allowed(0x2000, 0x2000), "equal target from medium");
     CHECK(!input_target_level_allowed(0x2000, 0x3000), "high target from medium");
     CHECK(!input_target_level_allowed(0, 0x2000), "unknown current level is unsafe");
     CHECK(!input_target_level_allowed(0x2000, 0), "unknown target level is unsafe");
+
+    TEST("Target integrity cache expires after one second");
+    input_target_set_clock(fake_target_now_ms);
+    input_target_reset_cache();
+    g_fake_target_now_ms = 1000;
+    input_target_cache_store(4242, 0x2000, 1000);
+    {
+        DWORD level = 0;
+        CHECK(input_target_cache_lookup(4242, 1999, &level) && level == 0x2000,
+              "hit inside TTL");
+        CHECK(!input_target_cache_lookup(4242, 2001, &level), "miss after TTL");
+    }
+    input_target_set_clock(NULL);
+    input_target_reset_cache();
+
+    TEST("Target integrity cache is keyed by pid");
+    input_target_set_clock(fake_target_now_ms);
+    input_target_reset_cache();
+    g_fake_target_now_ms = 2000;
+    input_target_cache_store(4242, 0x2000, 2000);
+    input_target_cache_store(4343, 0x3000, 2000);
+    {
+        DWORD level = 0;
+        CHECK(input_target_cache_lookup(4242, 2000, &level) && level == 0x2000,
+              "4242 keeps its own level");
+        CHECK(input_target_cache_lookup(4343, 2000, &level) && level == 0x3000,
+              "4343 keeps its own level");
+    }
+    input_target_set_clock(NULL);
+    input_target_reset_cache();
+
+    TEST("Target integrity cache reset clears entries");
+    input_target_set_clock(fake_target_now_ms);
+    input_target_reset_cache();
+    g_fake_target_now_ms = 3000;
+    input_target_cache_store(4242, 0x2000, 3000);
+    input_target_reset_cache();
+    {
+        DWORD level = 0;
+        CHECK(!input_target_cache_lookup(4242, 3000, &level), "reset clears the entry");
+    }
+    input_target_set_clock(NULL);
+    input_target_reset_cache();
 
     TEST("Unsafe target passes a long-press release");
     debounce_reset_statistics(&manager);
@@ -2601,6 +2979,70 @@ int main(void)
         wheel.timestamp = t + 430000; /* reversal, but 200 ms after the last notch */
         CHECK(!debounce_process_event(&m, &wheel), "a reversal outside the threshold passes");
         CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 1, "still one block in total");
+        debounce_cleanup(&m);
+    }
+
+    /* Discovery #10: a reversal inside the threshold can be a glitch, but the
+       next notch in the new direction is deliberate. Block the first reversal
+       once, then let the wheel follow the user instead of eating the whole
+       gesture. A step back to the original direction passes as well. */
+    TEST("Wheel reversal is blocked once, then a return step passes");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "wheel latch init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        debounce_set_monitored(&m, MOUSE_BUTTON_WHEEL, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+        m.test_time_us = 1000000;
+
+        MouseEvent plus = {0};
+        plus.button = MOUSE_BUTTON_WHEEL;
+        plus.data = 120;
+        plus.is_down = false;
+        plus.timestamp = m.test_time_us;
+        CHECK(!debounce_process_event(&m, &plus), "+120 passes");
+
+        MouseEvent minus = plus;
+        minus.data = -120;
+        minus.timestamp = m.test_time_us + 10000;
+        CHECK(debounce_process_event(&m, &minus), "-120 is filtered");
+
+        MouseEvent back = plus;
+        back.timestamp = m.test_time_us + 20000;
+        CHECK(!debounce_process_event(&m, &back), "return to +120 passes");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 1,
+              "only the reversal is counted");
+        debounce_cleanup(&m);
+    }
+
+    TEST("Consecutive reverse wheel steps pass after one block");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "wheel latch init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        debounce_set_monitored(&m, MOUSE_BUTTON_WHEEL, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+        m.test_time_us = 1000000;
+
+        MouseEvent plus = {0};
+        plus.button = MOUSE_BUTTON_WHEEL;
+        plus.data = 120;
+        plus.is_down = false;
+        plus.timestamp = m.test_time_us;
+        CHECK(!debounce_process_event(&m, &plus), "+120 passes");
+
+        MouseEvent minus = plus;
+        minus.data = -120;
+        minus.timestamp = m.test_time_us + 10000;
+        CHECK(debounce_process_event(&m, &minus), "-120 is filtered once");
+
+        MouseEvent again = minus;
+        again.timestamp = m.test_time_us + 20000;
+        CHECK(!debounce_process_event(&m, &again), "the next -120 passes");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 1,
+              "the second reverse step is not counted as a block");
         debounce_cleanup(&m);
     }
 

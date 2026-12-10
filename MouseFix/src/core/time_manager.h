@@ -4,7 +4,8 @@
 #include <stdint.h>
 
 /* QPC ticks to microseconds without overflowing on a long uptime. At 10 MHz,
-   ticks * 1e6 overflows around day 10; splitting off the seconds keeps it safe. */
+   the naive ticks * 1e6 overflows around day 10; splitting off the seconds
+   keeps it exact for about 580 days of uptime. */
 static inline uint64_t time_manager_ticks_to_us(uint64_t ticks, uint64_t frequency)
 {
     if (frequency == 0)

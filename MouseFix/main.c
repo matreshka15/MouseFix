@@ -1,5 +1,4 @@
 #pragma comment(lib, "comctl32.lib")
-#pragma comment(lib, "Winmm.lib")
 #pragma comment(lib, "Wtsapi32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #define STRICT
@@ -25,13 +24,14 @@
 #include "src/core/settings_migration.h"
 #include "src/core/time_manager.h"
 #include "src/ui/tray_icon.h"
+#include "src/ui/shell_worker.h"
 #include "src/ui/context_menu.h"
 #include "src/ui/ui_geometry.h"
 #include "src/utils/logger.h"
 #include "src/utils/localization.h"
 #include "src/utils/store_license.h"
+#include "src/utils/counter_accumulator.h"
 #include "src/utils/settings_store.h"
-#include "src/utils/review_prompt.h"
 #include "src/utils/review_gate.h"
 
 // Global application state
@@ -48,6 +48,15 @@ typedef struct
 	TrayIconManager tray_icon;
 	ContextMenuManager context_menu;
 	Logger logger;
+
+	// Tray and Shell work runs on shell_worker, never on the hook thread: a
+	// synchronous Shell call there would freeze global mouse input. The worker
+	// owns tray_icon after tray_icon_init; the UI thread only submits jobs and
+	// tracks the outcome below.
+	ShellWorker shell_worker;
+	bool shell_worker_ready;
+	bool tray_added;
+	UINT taskbar_created_msg;      // Explorer's restart broadcast, cached on the UI thread
 
 	// First failure during setup, shown once the window cannot be created.
 	LocId init_error;
@@ -66,7 +75,7 @@ typedef struct
 
 	// Store license and review state, filled in asynchronously at startup.
 	StoreLicenseInfo license;
-	bool license_pending;
+	StoreQueryWatch license_watch;  // the startup query, pending until answered or timed out
 	HANDLE license_thread;
 	uint64_t cumulative_blocks;    // filtered clicks, survives "Reset Statistics"
 	uint64_t last_seen_blocks;     // debouncer total at the last sample
@@ -100,12 +109,14 @@ typedef enum
 // What the single-instance hand-off did. A launch that catches an exiting copy
 // must be able to fall through to normal startup, so the result distinguishes
 // "the old copy is still running" from "the old process ended and this one now
-// owns the mutex".
+// owns the mutex". INSTANCE_REPORTED means the specific reason was already
+// shown, so wWinMain must not add the generic mutex error box on top.
 typedef enum
 {
 	INSTANCE_ACTIVATED, // the old copy got the "already running" balloon
 	INSTANCE_ACQUIRED,  // the old copy exited; g_app.mutex is ours now
-	INSTANCE_FAILED     // the mutex could not be created for another reason
+	INSTANCE_FAILED,    // the mutex could not be created for another reason
+	INSTANCE_REPORTED   // the reason was already shown; do not add a box
 } InstanceResult;
 
 static AppState g_app = {0};
@@ -114,9 +125,11 @@ static AppState g_app = {0};
 #define MUTEX_GUID L"{05B95384-625D-491A-A326-94758957C021}"
 /* A second launch retries this long for a copy that is on its way out: the old
    process keeps the mutex until the very end of wWinMain even though it
-   destroys its window earlier, and a normal exit can spend up to a second on
-   the license thread plus up to two more on a stuck injector. */
-#define INSTANCE_RETRY_ATTEMPTS 12
+   destroys its window earlier. A normal exit spends up to a second on the
+   license thread, up to two more on a stuck injector and up to one on the
+   shell worker; 20 x 250 ms = 5 s covers that ~4 s worst case with about
+   one second to spare. */
+#define INSTANCE_RETRY_ATTEMPTS 20
 #define INSTANCE_RETRY_DELAY_MS 250
 #define INPUT_BOX_CLASS_NAME L"InputBoxClass"
 #define INPUT_BOX_PROMPT_BUFFER_SIZE 128
@@ -133,6 +146,14 @@ static AppState g_app = {0};
 #define SUPPORT_EMAIL_URL L"mailto:matreshka999@icloud.com?subject=MouseFix%20support"
 #define LICENSE_STARTUP_QUERY_TIMEOUT_MS 15000
 
+// Balloon identity: the worker posts the tag back with the result so only a
+// balloon that really showed counts (finding #12). Tag 0 is a balloon whose
+// display is not persisted anywhere.
+#define BALLOON_TAG_NONE 0
+#define BALLOON_TAG_FIRST_RUN 1
+#define BALLOON_TAG_TRIAL_EXPIRED 2
+#define BALLOON_TAG_ALREADY_RUNNING 3
+
 // Function declarations
 static LRESULT CALLBACK WindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
 static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_data);
@@ -143,7 +164,6 @@ static void ShutdownAppInternal(bool ending_session);
 static InstanceResult ActivateExistingInstance(void);
 static void ShowContextMenu(const HWND hWnd, const int x, const int y);
 static void OpenStorePage(void);
-static void OpenExternalUrl(LPCWSTR url);
 static void CDECL ShowErrorMessageBox(LPCWSTR message, ...);
 static void ToggleEnableAll(void);
 static void ToggleButton(MouseButton button);
@@ -155,7 +175,15 @@ static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial
 static void MaybeShowFirstRunHint(void);
 static void MaybeShowSettingsReadError(void);
 static void MaybeShowTrialExpiredHint(void);
-static void EnsureTrayIcon(bool restore);
+static void RequestTrayAdd(bool restore);
+static void RequestTrayRemove(void);
+static void RequestTooltip(LocId text);
+static LocId CurrentTooltipId(void);
+static void RequestBalloon(int tag, LocId title, LocId text, DWORD flags);
+static void RequestOpenUrl(LPCWSTR url);
+static void HandleShellResult(WPARAM kind, LPARAM packed);
+static bool RunShellJob(const ShellJob *job);
+static void ExecuteShellJob(void *context, const ShellJob *job);
 static bool SaveSettings(void);
 static void SaveSettingsFromUi(void);
 static SettingsLoadStatus LoadSettingsStatus(void);
@@ -166,6 +194,22 @@ static bool ShowReviewPrompt(void);
 static void OpenReviewPage(void);
 static void OpenTrialPurchasePage(void);
 static void AccumulateCumulativeBlocks(void);
+static void ArmReleaseTimer(void);
+
+// Arm the deferred-release timer. SetTimer with the same id restarts the
+// countdown, so only arm it when it is not already running; otherwise a
+// continuous stream of events could keep pushing the release back. Nothing
+// is armed while no release is pending, so an idle input stream cannot keep
+// a 15ms timer firing for nothing.
+static void ArmReleaseTimer(void)
+{
+	if (!g_app.release_timer_active && g_app.hWnd &&
+		debounce_has_pending_releases(&g_app.debounce))
+	{
+		if (SetTimer(g_app.hWnd, 1, 15, NULL))
+			g_app.release_timer_active = true;
+	}
+}
 
 // Mouse hook callback
 static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_data)
@@ -179,15 +223,10 @@ static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_
 	// Process event directly - avoid creating intermediate structure
 	bool blocked = debounce_process_event(&app->debounce, event);
 
-	// A release may now be held back for confirmation; make sure the timer
-	// that flushes it is running. SetTimer with the same id restarts the
-	// countdown, so only arm it when it is not already running; otherwise a
-	// continuous stream of events could keep pushing the release back.
-	if (debounce_has_pending_releases(&app->debounce) && !app->release_timer_active)
-	{
-		if (SetTimer(app->hWnd, 1, 15, NULL))
-			app->release_timer_active = true;
-	}
+	// A release may now be held back for confirmation, or a deferred recovery
+	// batch may still need retrying: make sure the timer that flushes it is
+	// running.
+	ArmReleaseTimer();
 
 	if (blocked)
 		AccumulateCumulativeBlocks();
@@ -232,42 +271,16 @@ static bool InitializeApp(void)
 		g_app.init_error_code = GetLastError();
 		return false;
 	}
+	// Share the time manager with the debouncer so both read the same clock.
+	debounce_set_time_source(&g_app.debounce, &g_app.time_manager);
 
 	// Load saved settings; debounce_init filled in the defaults for any missing value.
 	SettingsLoadStatus settings_status = LoadSettingsStatus();
 	bool first_run = settings_status == SETTINGS_LOAD_FIRST_RUN;
 	g_app.settings_read_failed = settings_status == SETTINGS_LOAD_ERROR;
 
-	// Initialize mouse hook
-	if (!mouse_hook_init(&g_app.mouse_hook, OnMouseHookCallback, &g_app))
-	{
-#ifndef NDEBUG
-		LOG_ERROR(&g_app.logger, "Failed to initialize mouse hook");
-#endif
-		g_app.init_error = LOC_ERR_HOOK;
-		g_app.init_error_code = GetLastError();
-		return false;
-	}
-
-	// Give the hook the shared time source (microseconds)
-	g_app.mouse_hook.time_manager = &g_app.time_manager;
-
-	// Install mouse hook
-	if (!mouse_hook_install(&g_app.mouse_hook))
-	{
-#ifndef NDEBUG
-		LOG_ERROR(&g_app.logger, "Failed to install mouse hook");
-#endif
-		g_app.init_error = LOC_ERR_HOOK;
-		g_app.init_error_code = GetLastError();
-		return false;
-	}
-
-#ifndef NDEBUG
-	LOG_INFO(&g_app.logger, "Mouse hook installed successfully");
-#endif
-
-	// Initialize tray icon
+	// Initialize tray icon. Only the data lives on the UI thread: once the
+	// shell worker is running, every tray call happens on that worker.
 	if (!tray_icon_init(&g_app.tray_icon, g_app.hWnd, g_app.hInstance, IDI_NOTIFYICON))
 	{
 #ifndef NDEBUG
@@ -277,11 +290,27 @@ static bool InitializeApp(void)
 		g_app.init_error_code = GetLastError();
 		return false;
 	}
+	// Cache the broadcast now: after the worker starts, the manager belongs to
+	// the worker and the UI thread must not read it.
+	g_app.taskbar_created_msg = g_app.tray_icon.taskbar_created_msg;
 
-	// Add tray icon. The notification area may still be starting when this
-	// app launches at login, so keep retrying instead of exiting.
+	// Start the worker that owns the tray icon and every Shell call, then ask
+	// it to add the icon. The notification area may still be starting when this
+	// app launches at login, so the result handler keeps retrying instead of
+	// exiting, and the hints below wait for a real success.
+	if (!shell_worker_init(&g_app.shell_worker, ExecuteShellJob, &g_app))
+	{
+#ifndef NDEBUG
+		LOG_ERROR(&g_app.logger, "Failed to start shell worker");
+#endif
+		g_app.init_error = LOC_ERR_INIT;
+		g_app.init_error_code = GetLastError();
+		return false;
+	}
+	g_app.shell_worker_ready = true;
+
 	g_app.first_run_hint_pending = first_run;
-	EnsureTrayIcon(false);
+	RequestTrayAdd(false);
 
 	// Query the Store license on a worker thread; it posts back when done.
 	RequestLicenseQuery();
@@ -297,6 +326,36 @@ static bool InitializeApp(void)
 		LOG_ERROR(&g_app.logger, "Failed to register session notifications");
 #endif
 
+	// Initialize the mouse hook last. Installing it is the point after which
+	// this thread must never block: the system waits on it for every low-level
+	// mouse event, so all tray/Shell calls already belong to the worker above.
+	if (!mouse_hook_init(&g_app.mouse_hook, OnMouseHookCallback, &g_app))
+	{
+#ifndef NDEBUG
+		LOG_ERROR(&g_app.logger, "Failed to initialize mouse hook");
+#endif
+		g_app.init_error = LOC_ERR_HOOK;
+		g_app.init_error_code = GetLastError();
+		goto fail;
+	}
+
+	// Give the hook the shared time source (microseconds)
+	g_app.mouse_hook.time_manager = &g_app.time_manager;
+
+	if (!mouse_hook_install(&g_app.mouse_hook))
+	{
+#ifndef NDEBUG
+		LOG_ERROR(&g_app.logger, "Failed to install mouse hook");
+#endif
+		g_app.init_error = LOC_ERR_HOOK;
+		g_app.init_error_code = GetLastError();
+		goto fail;
+	}
+
+#ifndef NDEBUG
+	LOG_INFO(&g_app.logger, "Mouse hook installed successfully");
+#endif
+
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "Application initialized successfully");
 #endif
@@ -304,81 +363,238 @@ static bool InitializeApp(void)
 	// whenever a release is held back, and stopped once none are pending.
 	g_app.initialized = true;
 	return true;
+
+fail:
+	// The caller reports the failure and tears the window down. Stop the
+	// worker here so its thread is joined before the error box pumps messages.
+	// The icon may already be in the tray: queue its removal first so the stop
+	// drains that job.
+	RequestTrayRemove();
+	shell_worker_stop(&g_app.shell_worker, 200);
+	g_app.shell_worker_ready = false;
+	return false;
 }
 
-// Show the first-run hint once the icon is really in the tray, then save the
-// settings key so it is not shown again. Only an MSIX run gets the "starts with
-// Windows" copy: a source/portable run has no StartupTask and must be told
-// about the startup folder instead.
-static void MaybeShowFirstRunHint(void)
+// Runs on the shell worker thread. Every tray/Shell call lives here, so the
+// UI thread (which owns the low-level mouse hook) never blocks on the Shell.
+// Returns true only when the Shell call really succeeded.
+static bool RunShellJob(const ShellJob *job)
 {
-	if (!g_app.first_run_hint_pending || !g_app.tray_icon.added)
+	switch (job->kind)
+	{
+	case SHELL_JOB_TRAY_ADD:
+		return tray_icon_add(&g_app.tray_icon);
+	case SHELL_JOB_TRAY_RESTORE:
+		return tray_icon_restore(&g_app.tray_icon);
+	case SHELL_JOB_TRAY_REMOVE:
+		tray_icon_remove(&g_app.tray_icon);
+		// Removal has no useful failure signal; report success so the result
+		// handler does not mistake it for a tray problem.
+		return true;
+	case SHELL_JOB_TRAY_TOOLTIP:
+		return tray_icon_set_tooltip(&g_app.tray_icon, job->a);
+	case SHELL_JOB_BALLOON:
+		return tray_icon_show_balloon(&g_app.tray_icon, job->a, job->b,
+									  job->balloon_flags);
+	case SHELL_JOB_OPEN_URL:
+	{
+		HINSTANCE result = ShellExecuteW(g_app.hWnd, L"open", job->a, NULL, NULL,
+										 SW_SHOWNORMAL);
+		return (INT_PTR)result > 32;
+	}
+	}
+
+	return false;
+}
+
+// ShellJobExecutor: runs on the worker thread and posts the outcome back to
+// the UI thread. The tag rides in the high bits of lParam so a balloon result
+// says which hint it was; a result the UI thread cannot receive (window gone)
+// is simply dropped.
+static void ExecuteShellJob(void *context, const ShellJob *job)
+{
+	(void)context;
+	bool ok = RunShellJob(job);
+	if (g_app.hWnd && IsWindow(g_app.hWnd))
+	{
+		PostMessageW(g_app.hWnd, WM_MOUSEFIX_SHELL_RESULT,
+					 (WPARAM)job->kind,
+					 (LPARAM)((ok ? 1u : 0u) | ((unsigned)job->tag << 8)));
+	}
+}
+
+// Queue a tray add/restore. The result comes back through HandleShellResult:
+// success owns the tooltip and the pending hints, failure arms the retry timer.
+static void RequestTrayAdd(bool restore)
+{
+	ShellJob job = {0};
+	job.kind = restore ? SHELL_JOB_TRAY_RESTORE : SHELL_JOB_TRAY_ADD;
+	if (shell_worker_submit(&g_app.shell_worker, &job))
 		return;
 
-	tray_icon_show_balloon(&g_app.tray_icon,
-						   loc_str(LOC_FIRST_RUN_TITLE),
-						   loc_str(store_license_has_package_identity()
-									   ? LOC_FIRST_RUN_TEXT
-									   : LOC_FIRST_RUN_TEXT_PORTABLE),
-						   NIIF_INFO);
-	SaveSettings();
-	g_app.first_run_hint_pending = false;
+	// Nothing can report this attempt back (worker stopped or queue full), so
+	// fall into the same retry path the failed call would have used.
+	g_app.tray_retry_pending = true;
+	SetTimer(g_app.hWnd, 2, 2000, NULL);
+}
+
+// Remove the icon at teardown. The worker drains this job before it joins.
+static void RequestTrayRemove(void)
+{
+	ShellJob job = {0};
+	job.kind = SHELL_JOB_TRAY_REMOVE;
+	if (!shell_worker_submit(&g_app.shell_worker, &job))
+		OutputDebugStringW(L"MouseFix: tray remove submit failed\n");
+}
+
+// The tray copy follows the license state: an expired trial says so and
+// points at the Store, everything else keeps the neutral hint.
+static LocId CurrentTooltipId(void)
+{
+	return g_app.license.state == STORE_LICENSE_EXPIRED ? LOC_TOOLTIP_TRIAL_ENDED
+												          : LOC_TOOLTIP;
+}
+
+static void RequestTooltip(LocId text)
+{
+	ShellJob job = {0};
+	job.kind = SHELL_JOB_TRAY_TOOLTIP;
+	// Resolve the text on the UI thread; the job carries its own copy so the
+	// worker never depends on localization state.
+	StringCchCopyW(job.a, ARRAYSIZE(job.a), loc_str(text));
+	shell_worker_submit(&g_app.shell_worker, &job);
+}
+
+static void RequestBalloon(int tag, LocId title, LocId text, DWORD flags)
+{
+	ShellJob job = {0};
+	job.kind = SHELL_JOB_BALLOON;
+	job.tag = tag;
+	job.balloon_flags = flags;
+	StringCchCopyW(job.a, ARRAYSIZE(job.a), loc_str(title));
+	StringCchCopyW(job.b, ARRAYSIZE(job.b), loc_str(text));
+	shell_worker_submit(&g_app.shell_worker, &job);
+}
+
+// Links leave the machine only after the person chooses one; the Shell call
+// itself runs on the worker. A failed open reports through HandleShellResult.
+static void RequestOpenUrl(LPCWSTR url)
+{
+	ShellJob job = {0};
+	job.kind = SHELL_JOB_OPEN_URL;
+	StringCchCopyW(job.a, ARRAYSIZE(job.a), url);
+	// A queued job reports its own failure; a job that could not even be
+	// queued has no result coming, so report the same error here.
+	if (!shell_worker_submit(&g_app.shell_worker, &job))
+		ShowErrorMessageBox(loc_str(LOC_LINK_OPEN_FAILED));
+}
+
+// Show the first-run hint once the worker confirmed the icon is in the tray.
+// The hint is persisted only when the balloon result comes back successful
+// (finding #12). Only an MSIX run gets the "starts with Windows" copy: a
+// source/portable run has no StartupTask and must be told about the startup
+// folder instead.
+static void MaybeShowFirstRunHint(void)
+{
+	if (!g_app.first_run_hint_pending || !g_app.tray_added)
+		return;
+
+	RequestBalloon(BALLOON_TAG_FIRST_RUN, LOC_FIRST_RUN_TITLE,
+				   store_license_has_package_identity()
+					   ? LOC_FIRST_RUN_TEXT
+					   : LOC_FIRST_RUN_TEXT_PORTABLE,
+				   NIIF_INFO);
 }
 
 static void MaybeShowSettingsReadError(void)
 {
-	if (!g_app.settings_read_failed || !g_app.tray_icon.added)
+	if (!g_app.settings_read_failed || !g_app.tray_added)
 		return;
 
-	tray_icon_show_balloon(&g_app.tray_icon,
-						   loc_str(LOC_SETTINGS_READ_FAILED_TITLE),
-						   loc_str(LOC_SETTINGS_READ_FAILED_TEXT),
-						   NIIF_WARNING);
+	// This warning is not persisted, so it is done once it was submitted.
+	RequestBalloon(BALLOON_TAG_NONE, LOC_SETTINGS_READ_FAILED_TITLE,
+				   LOC_SETTINGS_READ_FAILED_TEXT, NIIF_WARNING);
 	g_app.settings_read_failed = false;
 }
 
 // The tray may not be ready when the license answers (logon, Explorer restart).
-// Retry from EnsureTrayIcon and only persist "notified" once the balloon really
-// showed, so a swallowed balloon is not lost forever.
+// The hint stays pending until the worker reports a balloon that really showed,
+// so a swallowed balloon is not lost forever.
 static void MaybeShowTrialExpiredHint(void)
 {
-	if (!g_app.trial_expired_pending || !g_app.tray_icon.added)
+	if (!g_app.trial_expired_pending || !g_app.tray_added)
 		return;
-	if (!tray_icon_show_balloon(&g_app.tray_icon,
-								loc_str(LOC_TRIAL_EXPIRED_TITLE),
-								loc_str(LOC_TRIAL_EXPIRED_TEXT),
-								NIIF_WARNING))
-		return;                       /* tray not ready: keep pending */
-	g_app.trial_expired_pending = false;
-	g_app.trial_expired_notified = true;
-	SaveSettings();
+
+	RequestBalloon(BALLOON_TAG_TRIAL_EXPIRED, LOC_TRIAL_EXPIRED_TITLE,
+				   LOC_TRIAL_EXPIRED_TEXT, NIIF_WARNING);
 }
 
-// The tray can be unavailable during logon and after Explorer restarts. One
-// path owns the success state, tooltip and retry timer so a failed restore
-// cannot look successful.
-static void EnsureTrayIcon(bool restore)
+// The worker posts one of these for every job, on the UI thread. Only a result
+// that actually succeeded may persist a hint (finding #12); a failed tray add
+// stays on the retry timer.
+static void HandleShellResult(WPARAM kind, LPARAM packed)
 {
-	bool added = restore ? tray_icon_restore(&g_app.tray_icon)
-						 : tray_icon_add(&g_app.tray_icon);
-	if (added)
-	{
-		g_app.tray_retry_pending = false;
-		KillTimer(g_app.hWnd, 2);
-		tray_icon_set_tooltip(&g_app.tray_icon, loc_str(LOC_TOOLTIP));
-		if (g_app.settings_read_failed)
-			MaybeShowSettingsReadError();
-		else
-			MaybeShowFirstRunHint();
-		MaybeShowTrialExpiredHint();
+	// Teardown already released the debouncer and the tray; a late result must
+	// not touch them again.
+	if (g_app.shut_down)
 		return;
-	}
 
+	unsigned result = (unsigned)packed;
+	bool ok = (result & 1u) != 0;
+	int tag = (int)(result >> 8);
+
+	switch ((ShellJobKind)kind)
+	{
+	case SHELL_JOB_TRAY_ADD:
+	case SHELL_JOB_TRAY_RESTORE:
+		if (ok)
+		{
+			g_app.tray_added = true;
+			g_app.tray_retry_pending = false;
+			KillTimer(g_app.hWnd, 2);
+			RequestTooltip(CurrentTooltipId());
+			// The hints are submitted only now, so their balloons cannot be
+			// swallowed by a tray that was not there yet.
+			MaybeShowSettingsReadError();
+			MaybeShowFirstRunHint();
+			MaybeShowTrialExpiredHint();
+		}
+		else
+		{
+			g_app.tray_added = false;
+			g_app.tray_retry_pending = true;
+			SetTimer(g_app.hWnd, 2, 2000, NULL);
 #ifndef NDEBUG
-	LOG_ERROR(&g_app.logger, "Failed to add tray icon, will retry");
+			LOG_ERROR(&g_app.logger, "Failed to add tray icon, will retry");
 #endif
-	g_app.tray_retry_pending = true;
-	SetTimer(g_app.hWnd, 2, 2000, NULL);
+		}
+		break;
+	case SHELL_JOB_BALLOON:
+		// A swallowed balloon keeps its pending flag: the next successful tray
+		// add retries it.
+		if (!ok)
+			break;
+		if (tag == BALLOON_TAG_FIRST_RUN)
+		{
+			g_app.first_run_hint_pending = false;
+			SaveSettings();
+		}
+		else if (tag == BALLOON_TAG_TRIAL_EXPIRED)
+		{
+			g_app.trial_expired_pending = false;
+			g_app.trial_expired_notified = true;
+			SaveSettings();
+		}
+		break;
+	case SHELL_JOB_OPEN_URL:
+		if (!ok)
+			ShowErrorMessageBox(loc_str(LOC_LINK_OPEN_FAILED));
+		break;
+	case SHELL_JOB_TRAY_TOOLTIP:
+	case SHELL_JOB_TRAY_REMOVE:
+	default:
+		break;
+	}
 }
 
 // Tear the app down. The session-end path (WM_ENDSESSION) must not wait on
@@ -406,17 +622,18 @@ static void ShutdownAppInternal(bool ending_session)
 	g_app.review_due = false;
 
 	// The window still exists here, so drop the session notification before
-	// the tray icon and the hook go.
-	if (g_app.session_notification && g_app.hWnd)
+	// the hook goes. On the CreateWindowW failure path the window may already be
+	// gone; unregistering it then would target a dead handle.
+	if (g_app.session_notification && g_app.hWnd && IsWindow(g_app.hWnd))
 	{
 		WTSUnRegisterSessionNotification(g_app.hWnd);
 		g_app.session_notification = false;
 	}
 
-	// Take the tray icon and the hook down before anything that can block. A
-	// license query still inside WinRT must not keep the hook installed while
-	// the process is on its way out.
-	tray_icon_remove(&g_app.tray_icon);
+	// Take the hook down before anything that can block. A license query still
+	// inside WinRT must not keep the hook installed while the process is on its
+	// way out. The tray icon is owned by the shell worker now, so it is removed
+	// after the blocking steps below.
 	mouse_hook_uninstall(&g_app.mouse_hook);
 
 	// Persist the cumulative block count and any review/trial flags. The hook
@@ -461,6 +678,23 @@ static void ShutdownAppInternal(bool ending_session)
 
 	// Cleanup modules
 	debounce_cleanup(&g_app.debounce);
+
+	// The tray icon belongs to the shell worker: queue its removal, then stop
+	// the worker, which drains the queued job before joining. The hook is
+	// already gone, so this wait cannot freeze input. A worker that misses the
+	// timeout keeps its resources; the process exit reclaims them.
+	if (g_app.shell_worker_ready)
+	{
+		RequestTrayRemove();
+		if (!shell_worker_stop(&g_app.shell_worker, ending_session ? 200 : 1000))
+		{
+#ifndef NDEBUG
+			LOG_ERROR(&g_app.logger, "Shell worker did not stop in time");
+#endif
+		}
+		g_app.shell_worker_ready = false;
+	}
+
 #ifndef NDEBUG
 	logger_cleanup(&g_app.logger);
 #endif
@@ -983,14 +1217,20 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		}
 		else if (wParam == 2 && g_app.tray_retry_pending)
 		{
-			EnsureTrayIcon(false);
+			RequestTrayAdd(false);
 		}
-		else if (wParam == 3 && g_app.license_pending)
+		else if (wParam == 3 && g_app.license_watch.pending)
 		{
 			/* Store never answered: stop blocking the UI. The state stays
-			   UNKNOWN (fail-open full); a late result may still update it. */
-			g_app.license_pending = false;
-			KillTimer(hWnd, 3);
+			   UNKNOWN (fail-open full); a late result may still update it.
+			   This is the same pure decision the unit test pins. */
+			if (store_query_watch_should_give_up(&g_app.license_watch,
+												 GetTickCount64(),
+												 LICENSE_STARTUP_QUERY_TIMEOUT_MS))
+			{
+				store_query_watch_end(&g_app.license_watch);
+				KillTimer(hWnd, 3);
+			}
 		}
 		else if (wParam == 4 && g_app.review_due)
 		{
@@ -999,7 +1239,7 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			   attempted or can never be shown in this run. */
 			MaybeShowReviewPrompt();
 			if (g_app.review_prompted || g_app.review_shown_this_run ||
-				(!g_app.license_pending &&
+				(!g_app.license_watch.pending &&
 				 g_app.license.state == STORE_LICENSE_EXPIRED))
 			{
 				KillTimer(hWnd, 4);
@@ -1024,18 +1264,21 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 
 	case WM_MOUSEFIX_SHOW:
 		// A second copy was launched: point at the icon already in the tray.
-		tray_icon_show_balloon(&g_app.tray_icon,
-							   loc_str(LOC_ALREADY_RUNNING),
-							   loc_str(LOC_ALREADY_RUNNING_TEXT),
-							   NIIF_INFO);
+		RequestBalloon(BALLOON_TAG_ALREADY_RUNNING, LOC_ALREADY_RUNNING,
+					   LOC_ALREADY_RUNNING_TEXT, NIIF_INFO);
+		return 0;
+
+	case WM_MOUSEFIX_SHELL_RESULT:
+		// The shell worker finished a job; only this thread may react to it.
+		HandleShellResult(wParam, lParam);
 		return 0;
 
 	case WM_MOUSEFIX_LICENSE:
 		{
 			KillTimer(g_app.hWnd, 3);
+			store_query_watch_end(&g_app.license_watch);
 			g_app.license.state = (StoreLicenseState)wParam;
 			g_app.license.days_remaining = (int)lParam;
-			g_app.license_pending = false;
 
 			if (g_app.license_thread && WaitForSingleObject(g_app.license_thread, 0) == WAIT_OBJECT_0)
 			{
@@ -1048,7 +1291,7 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 				if (!g_app.trial_expired_notified)
 				{
 					// The tray may not be up yet when the app started at logon:
-					// keep the hint pending and retry it from EnsureTrayIcon.
+					// keep the hint pending; a successful tray add retries it.
 					g_app.trial_expired_pending = true;
 					MaybeShowTrialExpiredHint();
 				}
@@ -1061,6 +1304,11 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 				// trigger now that the trial state is known.
 				MaybeShowReviewPrompt();
 			}
+
+			// The icon may already be in the tray with the neutral copy; the
+			// license answer decides what it should read from now on.
+			if (g_app.tray_added)
+				RequestTooltip(CurrentTooltipId());
 		}
 		return 0;
 
@@ -1072,12 +1320,12 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		}
 		if (LOWORD(wParam) == IDM_HELP_ISSUES)
 		{
-			OpenExternalUrl(SUPPORT_ISSUES_URL);
+			RequestOpenUrl(SUPPORT_ISSUES_URL);
 			return 0;
 		}
 		if (LOWORD(wParam) == IDM_HELP_EMAIL)
 		{
-			OpenExternalUrl(SUPPORT_EMAIL_URL);
+			RequestOpenUrl(SUPPORT_EMAIL_URL);
 			return 0;
 		}
 		if (LOWORD(wParam) == IDM_TRIAL_BUY)
@@ -1090,6 +1338,9 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			PostMessage(hWnd, WM_CLOSE, 0, 0);
 			return 0;
 		}
+		if (g_app.license.state == STORE_LICENSE_EXPIRED &&
+			context_menu_is_filtering_command(LOWORD(wParam)))
+			return 0;                 /* the menu greys these too; belt and braces */
 		if (LOWORD(wParam) == IDM_TOGGLE_ENABLE)
 		{
 			ToggleEnableAll();
@@ -1170,8 +1421,8 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 
 				if (threshold_index < BUTTON_THRESHOLD_COUNT)
 				{
-					const int *thresholds = (button_id == MOUSE_BUTTON_WHEEL) ? WHEEL_THRESHOLDS : BUTTON_THRESHOLDS;
-					SetButtonThreshold((MouseButton)button_id, thresholds[threshold_index]);
+					SetButtonThreshold((MouseButton)button_id,
+						context_menu_threshold_value((MouseButton)button_id, threshold_index));
 					return 0;
 				}
 			}
@@ -1233,8 +1484,12 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 	case WM_WTSSESSION_CHANGE:
 		// The release can land on the secure desktop while the session is
 		// locked, so the hook never sees it. Recover when the desktop returns.
+		// A recovery batch the inject queue refused is retried by the timer.
 		if (wParam == WTS_SESSION_UNLOCK)
-			debounce_recover_from_lost_input(&g_app.debounce);
+		{
+			if (!debounce_recover_from_lost_input(&g_app.debounce))
+				ArmReleaseTimer();
+		}
 		return 0;
 
 	case WM_POWERBROADCAST:
@@ -1243,7 +1498,8 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		// so answering them keeps its original meaning.
 		if (wParam == PBT_APMRESUMEAUTOMATIC)
 		{
-			debounce_recover_from_lost_input(&g_app.debounce);
+			if (!debounce_recover_from_lost_input(&g_app.debounce))
+				ArmReleaseTimer();
 			return TRUE;
 		}
 		break;
@@ -1259,9 +1515,12 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		return 0;
 
 	default:
-		if (uMsg == g_app.tray_icon.taskbar_created_msg)
+		if (uMsg == g_app.taskbar_created_msg)
 		{
-			EnsureTrayIcon(true);
+			// Explorer restarted and dropped every icon: add it back. The
+			// tooltip and hints follow only after the worker confirms the add.
+			g_app.tray_added = false;
+			RequestTrayAdd(true);
 		}
 		break;
 	}
@@ -1286,10 +1545,10 @@ static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 // block the review prompt forever.
 static void RequestLicenseQuery(void)
 {
-	if (g_app.license_pending)
+	if (g_app.license_watch.pending)
 		return;
 
-	g_app.license_pending = true;
+	store_query_watch_begin(&g_app.license_watch, GetTickCount64());
 	SetTimer(g_app.hWnd, 3, LICENSE_STARTUP_QUERY_TIMEOUT_MS, NULL);
 
 	HANDLE worker = CreateThread(NULL, 0, LicenseQueryThread, NULL, 0, NULL);
@@ -1300,37 +1559,29 @@ static void RequestLicenseQuery(void)
 	}
 
 	// A failed query is the existing fail-open path: keep filtering.
-	g_app.license_pending = false;
+	store_query_watch_end(&g_app.license_watch);
 	g_app.license.state = STORE_LICENSE_UNKNOWN;
 	g_app.license.days_remaining = 0;
 	PostMessage(g_app.hWnd, WM_MOUSEFIX_LICENSE,
 				(WPARAM)g_app.license.state, (LPARAM)g_app.license.days_remaining);
 }
 
-// Links leave the machine only after the person chooses one.
-static void OpenExternalUrl(LPCWSTR url)
-{
-	HINSTANCE result = ShellExecuteW(g_app.hWnd, L"open", url, NULL, NULL, SW_SHOWNORMAL);
-	if ((INT_PTR)result <= 32)
-		ShowErrorMessageBox(loc_str(LOC_LINK_OPEN_FAILED));
-}
-
 static void OpenStorePage(void)
 {
-	OpenExternalUrl(STORE_PAGE_URL);
+	RequestOpenUrl(STORE_PAGE_URL);
 }
 
 // Open the trial-purchase page (used when the trial has ended or is running).
 static void OpenTrialPurchasePage(void)
 {
-	OpenExternalUrl(TRIAL_PURCHASE_URL);
+	RequestOpenUrl(TRIAL_PURCHASE_URL);
 }
 
 // Open the Store review page directly. The native review API has a known
 // access-violation path and adds nothing here.
 static void OpenReviewPage(void)
 {
-	OpenExternalUrl(REVIEW_URL);
+	RequestOpenUrl(REVIEW_URL);
 }
 
 // Worker thread: read the Store license, then hand the result back to the
@@ -1361,7 +1612,9 @@ static bool ShowReviewPrompt(void)
 	cfg.pszContent = loc_str(LOC_REVIEW_TEXT);
 	cfg.cButtons = 2;
 	cfg.pButtons = buttons;
-	cfg.nDefaultButton = 1;
+	cfg.nDefaultButton = review_prompt_default_button();
+	if (review_prompt_allows_escape())
+		cfg.dwFlags |= TDF_ALLOW_DIALOG_CANCELLATION;
 
 	int result = 0;
 	/* The task dialog is a modal surface: the deferred retry must see it. */
@@ -1385,7 +1638,7 @@ static void MaybeShowReviewPrompt(void)
 	ReviewDecisionInput in = {0};
 	in.cumulative_blocks = g_app.cumulative_blocks;
 	in.already_prompted = g_app.review_prompted;
-	in.license_pending = g_app.license_pending;
+	in.license_pending = g_app.license_watch.pending;
 	in.expired = g_app.license.state == STORE_LICENSE_EXPIRED;
 	in.any_button_down = debounce_any_button_active(&g_app.debounce);
 	in.any_pending_release = debounce_has_pending_releases(&g_app.debounce);
@@ -1419,8 +1672,9 @@ static void MaybeShowReviewPrompt(void)
 static void AccumulateCumulativeBlocks(void)
 {
 	uint32_t total = debounce_get_total_blocks(&g_app.debounce);
-	if (total >= g_app.last_seen_blocks)
-		g_app.cumulative_blocks += (uint64_t)(total - g_app.last_seen_blocks);
+	g_app.cumulative_blocks = cumulative_blocks_next(g_app.cumulative_blocks,
+													 g_app.last_seen_blocks,
+													 total);
 	g_app.last_seen_blocks = total;
 
 	/* The threshold only makes the prompt owed. It is shown later, from the
@@ -1478,7 +1732,32 @@ static InstanceResult ActivateExistingInstance(void)
 		HWND existing = FindWindowW(WINDOW_CLASS_NAME, NULL);
 		if (existing)
 		{
-			PostMessageW(existing, WM_MOUSEFIX_SHOW, 0, 0);
+			/* UIPI fails the post with ERROR_ACCESS_DENIED when the running
+			   copy sits at a higher integrity level (elevated); say why the
+			   launch cannot hand off. Other failures are transient (the old
+			   window can die right after FindWindow), so keep retrying. */
+			SetLastError(0);
+			if (!PostMessageW(existing, WM_MOUSEFIX_SHOW, 0, 0))
+			{
+				if (GetLastError() == ERROR_ACCESS_DENIED)
+				{
+					ShowErrorMessageBox(loc_str(LOC_ALREADY_RUNNING_ELEVATED));
+					return INSTANCE_REPORTED;
+				}
+				continue; // transient: keep retrying the hand-off
+			}
+			/* The post can also succeed into a window that is not pumping:
+			   during a slow shutdown the old copy's thread is blocked inside
+			   WM_DESTROY (license wait, injector stop, shell worker join), so
+			   the queued WM_MOUSEFIX_SHOW is thrown away and the new launch
+			   would exit as if the hand-off worked. Probe with a short
+			   synchronous message; a window that does not answer in time is
+			   exiting or hung, so keep retrying and end with the
+			   LOC_ALREADY_EXITING box on exhaustion. */
+			DWORD_PTR probe = 0;
+			if (!SendMessageTimeoutW(existing, WM_NULL, 0, 0,
+									 SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, &probe))
+				continue; // still shutting down: keep retrying the hand-off
 			return INSTANCE_ACTIVATED;
 		}
 
@@ -1496,14 +1775,19 @@ static InstanceResult ActivateExistingInstance(void)
 			return INSTANCE_FAILED;
 	}
 
-	OutputDebugStringW(L"MouseFix: another instance runs but its window was not found.\n");
-	return INSTANCE_ACTIVATED;
+	/* The budget ran out while the old copy still holds the mutex: it is
+	   stuck shutting down. Do not exit as if the hand-off worked. */
+	ShowErrorMessageBox(loc_str(LOC_ALREADY_EXITING));
+	return INSTANCE_REPORTED;
 }
 
 // Entry point
 int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ PWSTR lpCmdLine, _In_ int nCmdShow)
 {
 	(void)hPrevInstance;
+	/* The entry point must keep all four parameters (stdcall ABI on x86), so
+	   mark the unused command line argument here instead of leaving C4100,
+	   which is fatal under /W4 /WX. */
 	(void)lpCmdLine;
 	(void)nCmdShow;
 
@@ -1529,6 +1813,11 @@ int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 		if (instance == INSTANCE_ACTIVATED)
 			return EXIT_SUCCESS;
 
+		// INSTANCE_REPORTED: the specific cause is already on screen, so
+		// only the exit code is left to report.
+		if (instance == INSTANCE_REPORTED)
+			return EXIT_FAILURE;
+
 		// INSTANCE_ACQUIRED: the old copy ended while we retried, so the
 		// mutex is ours now. Fall through and start normally instead of
 		// silently doing nothing.
@@ -1542,9 +1831,6 @@ int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 
 	g_app.hInstance = hInstance;
 	g_app.init_error = LOC_COUNT;
-
-	// Process command line arguments
-	// TODO: Implement command line parsing
 
 	// Register window class
 	if (!RegisterInvisibleClass(hInstance))
@@ -1561,6 +1847,11 @@ int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 	{
 		LocId error = g_app.init_error != LOC_COUNT ? g_app.init_error : LOC_ERR_WINDOW;
 		DWORD error_code = g_app.init_error != LOC_COUNT ? g_app.init_error_code : GetLastError();
+		// InitializeApp may have run partially (the shell worker is started
+		// before the hook): tear down whatever it started before the error box
+		// runs its own message pump. The shut_down guard keeps this idempotent
+		// if WM_DESTROY already ran during the failed CreateWindowW.
+		ShutdownAppInternal(false);
 		ShowErrorMessageBox(loc_str(error), error_code);
 		ReleaseMutex(g_app.mutex);
 		CloseHandle(g_app.mutex);
