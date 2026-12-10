@@ -67,6 +67,8 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"Restart MouseFix after buying",
     L"Filtering paused - trial ended",
     L"MouseFix - trial ended, click to buy",
+    L"MouseFix is already running as administrator. Quit that copy first.",
+    L"Another MouseFix is still shutting down. Try again in a few seconds.",
 };
 
 static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
@@ -133,6 +135,8 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"购买后重启 MouseFix 生效",
     L"试用已过期，过滤已暂停",
     L"MouseFix — 试用已结束，点击购买",
+    L"MouseFix 正在以管理员身份运行，请先退出那个实例。",
+    L"另一个 MouseFix 正在退出，请几秒后重试。",
 };
 
 /* Compile-time check that both tables cover every LocId. */

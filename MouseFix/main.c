@@ -110,12 +110,14 @@ typedef enum
 // What the single-instance hand-off did. A launch that catches an exiting copy
 // must be able to fall through to normal startup, so the result distinguishes
 // "the old copy is still running" from "the old process ended and this one now
-// owns the mutex".
+// owns the mutex". INSTANCE_REPORTED means the specific reason was already
+// shown, so wWinMain must not add the generic mutex error box on top.
 typedef enum
 {
 	INSTANCE_ACTIVATED, // the old copy got the "already running" balloon
 	INSTANCE_ACQUIRED,  // the old copy exited; g_app.mutex is ours now
-	INSTANCE_FAILED     // the mutex could not be created for another reason
+	INSTANCE_FAILED,    // the mutex could not be created for another reason
+	INSTANCE_REPORTED   // the reason was already shown; do not add a box
 } InstanceResult;
 
 static AppState g_app = {0};
@@ -124,9 +126,10 @@ static AppState g_app = {0};
 #define MUTEX_GUID L"{05B95384-625D-491A-A326-94758957C021}"
 /* A second launch retries this long for a copy that is on its way out: the old
    process keeps the mutex until the very end of wWinMain even though it
-   destroys its window earlier, and a normal exit can spend up to a second on
-   the license thread plus up to two more on a stuck injector. */
-#define INSTANCE_RETRY_ATTEMPTS 12
+   destroys its window earlier. A normal exit spends up to a second on the
+   license thread and up to two more on a stuck injector; 20 x 250 ms = 5 s
+   covers that ~3 s worst case with two seconds to spare. */
+#define INSTANCE_RETRY_ATTEMPTS 20
 #define INSTANCE_RETRY_DELAY_MS 250
 #define INPUT_BOX_CLASS_NAME L"InputBoxClass"
 #define INPUT_BOX_PROMPT_BUFFER_SIZE 128
@@ -1717,7 +1720,14 @@ static InstanceResult ActivateExistingInstance(void)
 		HWND existing = FindWindowW(WINDOW_CLASS_NAME, NULL);
 		if (existing)
 		{
-			PostMessageW(existing, WM_MOUSEFIX_SHOW, 0, 0);
+			/* UIPI drops this without an error when the running copy sits
+			   at a higher integrity level (elevated). Say why the launch
+			   cannot hand off instead of exiting as if it worked. */
+			if (!PostMessageW(existing, WM_MOUSEFIX_SHOW, 0, 0))
+			{
+				ShowErrorMessageBox(loc_str(LOC_ALREADY_RUNNING_ELEVATED));
+				return INSTANCE_REPORTED;
+			}
 			return INSTANCE_ACTIVATED;
 		}
 
@@ -1735,8 +1745,10 @@ static InstanceResult ActivateExistingInstance(void)
 			return INSTANCE_FAILED;
 	}
 
-	OutputDebugStringW(L"MouseFix: another instance runs but its window was not found.\n");
-	return INSTANCE_ACTIVATED;
+	/* The budget ran out while the old copy still holds the mutex: it is
+	   stuck shutting down. Do not exit as if the hand-off worked. */
+	ShowErrorMessageBox(loc_str(LOC_ALREADY_EXITING));
+	return INSTANCE_REPORTED;
 }
 
 // Entry point
@@ -1767,6 +1779,11 @@ int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 		}
 		if (instance == INSTANCE_ACTIVATED)
 			return EXIT_SUCCESS;
+
+		// INSTANCE_REPORTED: the specific cause is already on screen, so
+		// only the exit code is left to report.
+		if (instance == INSTANCE_REPORTED)
+			return EXIT_FAILURE;
 
 		// INSTANCE_ACQUIRED: the old copy ended while we retried, so the
 		// mutex is ours now. Fall through and start normally instead of

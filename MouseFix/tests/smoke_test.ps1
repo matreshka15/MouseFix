@@ -61,6 +61,39 @@ try {
         throw "MouseFix exited with code $($first.ExitCode)."
     }
     Write-Output "single instance and WM_CLOSE: PASS"
+
+    # Restart hand-off: a launch that races a copy on its way out must take
+    # over instead of exiting quietly. Close the old copy and start the new
+    # one immediately, then check that the new copy is alive and owns the
+    # window, and that it still closes cleanly.
+    $first = Start-Process -FilePath $Exe -PassThru
+    Start-Sleep -Seconds 2
+    $window = [MouseFixSmokeNative]::FindWindow("MouseDebouncerWndClass", [NullString]::Value)
+    if ($window -eq [IntPtr]::Zero) {
+        throw "MouseFix window was not found before the restart hand-off."
+    }
+    [MouseFixSmokeNative]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    $second = Start-Process -FilePath $Exe -PassThru
+    Start-Sleep -Seconds 5
+    $second.Refresh()
+    if ($second.HasExited) {
+        throw "The restarted instance exited with code $($second.ExitCode) instead of taking over."
+    }
+    Write-Output "restart handoff second instance alive"
+
+    $window = [MouseFixSmokeNative]::FindWindow("MouseDebouncerWndClass", [NullString]::Value)
+    if ($window -eq [IntPtr]::Zero) {
+        throw "The restarted MouseFix window was not found."
+    }
+    [MouseFixSmokeNative]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    if (-not $second.WaitForExit(5000)) {
+        Stop-Process -Id $second.Id -Force
+        throw "The restarted MouseFix did not exit after WM_CLOSE."
+    }
+    if ($second.ExitCode -ne 0) {
+        throw "The restarted MouseFix exited with code $($second.ExitCode)."
+    }
+    Write-Output "restart handoff: PASS"
 }
 finally {
     if ($first -and -not $first.HasExited) {
