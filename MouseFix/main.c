@@ -1604,7 +1604,9 @@ static bool ShowReviewPrompt(void)
 	cfg.pszContent = loc_str(LOC_REVIEW_TEXT);
 	cfg.cButtons = 2;
 	cfg.pButtons = buttons;
-	cfg.nDefaultButton = 1;
+	cfg.nDefaultButton = review_prompt_default_button();
+	if (review_prompt_allows_escape())
+		cfg.dwFlags |= TDF_ALLOW_DIALOG_CANCELLATION;
 
 	int result = 0;
 	/* The task dialog is a modal surface: the deferred retry must see it. */

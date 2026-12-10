@@ -21,3 +21,10 @@ typedef struct
 
 /* True when the review prompt should be shown now. Pure, so it is unit-testable. */
 bool review_should_prompt(const ReviewDecisionInput *in);
+
+/* Button id that owns Enter in the review prompt: 2 is the "no thanks" answer,
+   so a stray Enter never opens the Store. Pure, so it is unit-testable. */
+int review_prompt_default_button(void);
+
+/* True when Esc may close the review prompt without choosing a button. Pure. */
+bool review_prompt_allows_escape(void);

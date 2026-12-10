@@ -757,6 +757,11 @@ int main(void)
         CHECK(review_should_prompt(&in), "200 blocks prompts");
     }
 
+    TEST("Review prompt does not default to opening the Store");
+    CHECK(review_prompt_default_button() == 2, "No thanks is the default button");
+    CHECK(review_prompt_default_button() != 1, "Rate now is not the default");
+    CHECK(review_prompt_allows_escape(), "Esc can dismiss the prompt");
+
     /* Test 19: Review trigger - already prompted never fires again. */
     TEST("Review trigger: already prompted is silent");
     {
