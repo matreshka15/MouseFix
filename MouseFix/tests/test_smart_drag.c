@@ -2437,6 +2437,185 @@ int main(void)
               "192 DPI controls scale by 2");
     }
 
+    TEST("About layout uses the 96 DPI spec values");
+    {
+        int widths96[3] = {112, 88, 84};
+        AboutLayout a = ui_make_about_layout(96, false, widths96, 3);
+        CHECK(a.window.left == 0 && a.window.top == 0 &&
+              a.window.right == 460 && a.window.bottom == 188,
+              "about client size is 460x188");
+        CHECK(a.icon.left == 24 && a.icon.top == 19 &&
+              a.icon.right == 56 && a.icon.bottom == 51,
+              "icon is 32x32 at (24,19)");
+        CHECK(a.name.left == 68 && a.name.top == 14, "product name sits at (68,14)");
+        CHECK(a.version.left == 68 && a.version.top == 39, "version line sits at (68,39)");
+        CHECK(a.trial.right == a.trial.left && a.trial.bottom == a.trial.top,
+              "no trial row outside trial/expired");
+        CHECK(a.buttons[2].right == 436 && a.buttons[1].right + 8 == a.buttons[2].left,
+              "buttons are right aligned with 8px gaps");
+        CHECK(a.buttons[0].right + 8 == a.buttons[1].left,
+              "the leftmost button also follows the 8px gap rule");
+        CHECK(a.buttons[2].right - a.buttons[2].left == 84 &&
+              a.buttons[1].right - a.buttons[1].left == 88 &&
+              a.buttons[0].right - a.buttons[0].left == 112,
+              "each button uses its measured width");
+        CHECK(a.buttons[0].top == 188 - 52 && a.buttons[0].bottom - a.buttons[0].top == 28,
+              "buttons are 28px tall and sit at H-52");
+        CHECK(a.footer_separator.top == a.window.bottom - 64 &&
+              a.footer_separator.bottom == a.footer_separator.top + 1 &&
+              a.footer_separator.left == 1 && a.footer_separator.right == 459,
+              "1px separator spans the client width at H-64");
+        CHECK(a.copyright.left == 24 && a.copyright.top == 188 - 40,
+              "copyright sits at (24, H-40)");
+        bool about_buttons_inside = true;
+        for (int i = 0; i < 3; i++)
+        {
+            if (a.buttons[i].left < 0 || a.buttons[i].right > a.window.right ||
+                a.buttons[i].top < 0 || a.buttons[i].bottom > a.window.bottom)
+                about_buttons_inside = false;
+        }
+        CHECK(about_buttons_inside, "every about button stays inside the client area");
+    }
+
+    TEST("About layout adds the trial row and scales with DPI");
+    {
+        int widths96[3] = {112, 88, 84};
+        AboutLayout trial = ui_make_about_layout(96, true, widths96, 3);
+        CHECK(trial.window.right == 460 && trial.window.bottom == 214,
+              "trial client size is 460x214");
+        CHECK(trial.trial.left == 24 && trial.trial.top == 70,
+              "trial line sits at (24,70)");
+        CHECK(trial.footer_separator.top == 214 - 64 && trial.buttons[0].top == 214 - 52,
+              "footer and buttons follow the taller client area");
+
+        int widths120[3] = {MulDiv(112, 120, 96), MulDiv(88, 120, 96), MulDiv(84, 120, 96)};
+        AboutLayout a = ui_make_about_layout(120, false, widths120, 3);
+        CHECK(a.window.right == MulDiv(460, 120, 96) &&
+              a.window.bottom == MulDiv(188, 120, 96),
+              "about client size scales by 1.25");
+        CHECK(a.icon.left == MulDiv(24, 120, 96) &&
+              a.icon.bottom == MulDiv(51, 120, 96),
+              "icon rect scales by 1.25");
+        CHECK(a.buttons[2].right == a.window.right - MulDiv(24, 120, 96),
+              "buttons stay 24 scaled px from the right edge");
+        CHECK(a.footer_separator.top == a.window.bottom - MulDiv(64, 120, 96),
+              "separator stays 64 scaled px above the bottom");
+        CHECK(ui_make_about_layout(0, false, widths96, 3).window.right == 460,
+              "dpi 0 defaults to the 96 DPI reference");
+        AboutLayout missing = ui_make_about_layout(96, false, NULL, 3);
+        CHECK(IsRectEmpty(&missing.buttons[0]) && IsRectEmpty(&missing.buttons[1]) &&
+              IsRectEmpty(&missing.buttons[2]),
+              "missing widths leave every about button rect empty");
+    }
+
+    TEST("Stats layout uses the 96 DPI spec values");
+    {
+        StatsLayout s = ui_make_stats_layout(96, false, 1, 120);
+        CHECK(s.window.left == 0 && s.window.top == 0 &&
+              s.window.right == 470 && s.window.bottom == 406,
+              "stats client size is 470x406 for one key-source line");
+        CHECK(s.session_label.left == 24 && s.session_label.top == 20,
+              "session label sits at (24,20)");
+        CHECK(s.session_value.left == 24 && s.session_value.top == 34,
+              "session value sits at (24,34)");
+        CHECK(s.cumulative.left == 24 && s.cumulative.top == 70,
+              "cumulative line sits at (24,70)");
+        CHECK(s.bar.left == 24 && s.bar.right == 470 - 24 &&
+              s.bar.top == 96 && s.bar.bottom == 104,
+              "bar spans 24..W-24 at y 96 with height 8");
+        CHECK(s.why_label.left == 24 && s.why_label.top == 116,
+              "why label sits at (24,116)");
+        CHECK(s.type_label[0].top == 136 && s.type_label[2].top == 136 + 92,
+              "three type rows start at 136 and are 46 apart");
+        CHECK(s.type_dot[0].left == 24 && s.type_dot[0].top == 140 &&
+              s.type_dot[0].right - s.type_dot[0].left == 8 &&
+              s.type_dot[0].bottom - s.type_dot[0].top == 8,
+              "type dot is 8x8 at (24, y+4)");
+        CHECK(s.type_label[0].left == 40 && s.type_desc[0].left == 40 &&
+              s.type_desc[0].top == 136 + 18,
+              "type label and description sit at x=40, description at y+18");
+        CHECK(s.type_count[0].right == 470 - 24 && s.type_percent[0].right == 470 - 24 &&
+              s.type_count[0].top == 136 && s.type_percent[0].top == 136 + 18,
+              "count and percent are right aligned to W-24");
+        CHECK(s.keys_label.left == 24 && s.keys_label.top == 300,
+              "key-source label sits at (24,300)");
+        CHECK(s.keys_text.left == 24 && s.keys_text.top == 316 &&
+              s.keys_text.right == 470 - 48,
+              "key-source text sits at (24,316) with width W-48");
+        CHECK(s.footer_separator.top == s.window.bottom - 64 &&
+              s.footer_separator.left == 1 && s.footer_separator.right == 469,
+              "separator at H-64 spans 1..W-1");
+        CHECK(s.reset_button.left == 24 && s.reset_button.top == s.window.bottom - 52 &&
+              s.reset_button.right == 24 + 120 &&
+              s.reset_button.bottom - s.reset_button.top == 28,
+              "reset button is 28px tall at (24, H-52) with the measured width");
+        CHECK(s.reset_note.right == 470 - 24 && s.reset_note.top == s.window.bottom - 40,
+              "reset note is right aligned at H-40");
+    }
+
+    TEST("Stats layout grows with a second key-source line");
+    {
+        StatsLayout s1 = ui_make_stats_layout(96, false, 1, 120);
+        StatsLayout s2 = ui_make_stats_layout(96, false, 2, 120);
+        CHECK(s2.window.bottom == 424, "second line adds 18px to the client height");
+        CHECK(s2.keys_text.bottom - s2.keys_text.top == 36,
+              "two key-source lines are twice as tall");
+        CHECK(s2.keys_text.bottom - s1.keys_text.bottom == 18,
+              "the key-source text grows by one line height");
+        CHECK(s2.footer_separator.top == 424 - 64, "footer follows the taller client");
+        CHECK(s2.reset_button.top == 424 - 52, "reset row follows the taller client");
+        CHECK(ui_make_stats_layout(96, false, 0, 120).window.bottom == 406,
+              "key_lines below one clamps to one line");
+    }
+
+    TEST("Stats empty layout hides the detail sections");
+    {
+        StatsLayout e = ui_make_stats_layout(96, true, 1, 120);
+        CHECK(e.window.right == 470 && e.window.bottom == 166,
+              "empty client size is 470x166");
+        CHECK(e.session_label.top == 20 && e.session_value.top == 34 &&
+              e.cumulative.top == 68,
+              "empty summary keeps the compact positions");
+        CHECK(e.footer_separator.top == 96 && e.footer_separator.bottom == 97,
+              "empty separator sits at y=96");
+        CHECK(IsRectEmpty(&e.bar), "empty layout has no bar");
+        bool types_empty = true;
+        for (int i = 0; i < 3; i++)
+        {
+            if (!IsRectEmpty(&e.type_dot[i]) || !IsRectEmpty(&e.type_label[i]) ||
+                !IsRectEmpty(&e.type_desc[i]) || !IsRectEmpty(&e.type_count[i]) ||
+                !IsRectEmpty(&e.type_percent[i]))
+                types_empty = false;
+        }
+        CHECK(types_empty, "empty layout has no type rows");
+        CHECK(IsRectEmpty(&e.keys_label) && IsRectEmpty(&e.keys_text),
+              "empty layout has no key-source text");
+        CHECK(IsRectEmpty(&e.reset_button) && IsRectEmpty(&e.reset_note),
+              "empty layout has no reset row");
+        CHECK(IsRectEmpty(&e.why_label), "empty layout has no why label");
+    }
+
+    TEST("Stats layout scales with DPI");
+    {
+        StatsLayout s = ui_make_stats_layout(144, false, 2, 180);
+        CHECK(s.window.right == MulDiv(470, 144, 96) &&
+              s.window.bottom == MulDiv(424, 144, 96),
+              "stats client size scales by 1.5");
+        CHECK(s.bar.left == MulDiv(24, 144, 96) && s.bar.top == MulDiv(96, 144, 96) &&
+              s.bar.bottom - s.bar.top == MulDiv(8, 144, 96),
+              "bar geometry scales by 1.5");
+        CHECK(s.type_label[1].top - s.type_label[0].top == MulDiv(46, 144, 96),
+              "row spacing scales by 1.5");
+        CHECK(s.reset_button.top == s.window.bottom - MulDiv(52, 144, 96) &&
+              s.reset_button.right == MulDiv(24, 144, 96) + 180,
+              "reset button position scales while its measured width is unchanged");
+        CHECK(ui_make_stats_layout(0, false, 1, 120).window.bottom == 406,
+              "dpi 0 defaults to the 96 DPI reference");
+        StatsLayout no_button = ui_make_stats_layout(96, false, 1, 0);
+        CHECK(IsRectEmpty(&no_button.reset_button),
+              "a zero reset width leaves the reset rect empty");
+    }
+
     TEST("Tray add fails cleanly and reports it");
     {
         TrayIconManager tray = {0};
