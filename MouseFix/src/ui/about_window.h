@@ -1,0 +1,32 @@
+﻿#pragma once
+
+#include <windows.h>
+
+/* The compact native "About MouseFix" window from Spec §4 (1.0.15). All of its
+   text lives in standard STATIC/BUTTON controls so screen readers can read it;
+   ui_theme only supplies the font, colors, background, rounded corners, the
+   InputBox-style local modal loop and the clipboard. The window owns no state:
+   the caller passes the already-formatted version and trial lines and runs the
+   action returned after the window closes. */
+
+typedef struct
+{
+    /* LOC_ABOUT_VERSION_FMT rendered by ui_format_version_line. */
+    const wchar_t *version_line;
+    /* Trial/expired line; NULL hides the extra line (full or unknown license). */
+    const wchar_t *trial_line;
+} AboutWindowInfo;
+
+typedef enum
+{
+    ABOUT_ACTION_NONE = 0,
+    ABOUT_ACTION_COPY_DIAGNOSTICS,
+    ABOUT_ACTION_REPORT_ISSUE,
+    ABOUT_ACTION_OPEN_STORE
+} AboutAction;
+
+/* Show the window modally (local message loop, WM_QUIT re-posted to the outer
+   loop) and return the action the user picked. ✕ and Esc both close with
+   ABOUT_ACTION_NONE. The caller keeps the strings in AboutWindowInfo alive for
+   the duration of the call. owner is the main MouseFix window. */
+AboutAction about_window_show(HWND owner, const AboutWindowInfo *info);

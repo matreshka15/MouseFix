@@ -25,7 +25,9 @@
 #include "src/core/time_manager.h"
 #include "src/ui/tray_icon.h"
 #include "src/ui/shell_worker.h"
+#include "src/ui/about_window.h"
 #include "src/ui/context_menu.h"
+#include "src/ui/ui_format.h"
 #include "src/ui/ui_geometry.h"
 #include "src/ui/ui_theme.h"
 #include "src/utils/logger.h"
@@ -144,7 +146,6 @@ static AppState g_app = {0};
 #define TRIAL_PURCHASE_URL L"ms-windows-store://pdp/?ProductId=9PD5WFXK17TT"
 #define REVIEW_URL L"ms-windows-store://review/?ProductId=9PD5WFXK17TT"
 #define SUPPORT_ISSUES_URL L"https://github.com/matreshka15/MouseFix/issues"
-#define SUPPORT_EMAIL_URL L"mailto:matreshka999@icloud.com?subject=MouseFix%20support"
 #define LICENSE_STARTUP_QUERY_TIMEOUT_MS 15000
 
 // Balloon identity: the worker posts the tag back with the result so only a
@@ -154,6 +155,7 @@ static AppState g_app = {0};
 #define BALLOON_TAG_FIRST_RUN 1
 #define BALLOON_TAG_TRIAL_EXPIRED 2
 #define BALLOON_TAG_ALREADY_RUNNING 3
+#define BALLOON_TAG_ABOUT_COPY 4
 
 // Function declarations
 static LRESULT CALLBACK WindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -164,7 +166,8 @@ static void ShutdownApp(void);
 static void ShutdownAppInternal(bool ending_session);
 static InstanceResult ActivateExistingInstance(void);
 static void ShowContextMenu(const HWND hWnd, const int x, const int y);
-static void OpenStorePage(void);
+static void ShowAboutDialog(void);
+static void CopyDiagnosticsText(void);
 static void CDECL ShowErrorMessageBox(LPCWSTR message, ...);
 static void ToggleEnableAll(void);
 static void ToggleButton(MouseButton button);
@@ -586,6 +589,10 @@ static void HandleShellResult(WPARAM kind, LPARAM packed)
 			g_app.trial_expired_notified = true;
 			SaveSettings();
 		}
+		else if (tag == BALLOON_TAG_ABOUT_COPY)
+		{
+			/* Informational only: a clipboard copy has no state to persist. */
+		}
 		break;
 	case SHELL_JOB_OPEN_URL:
 		if (!ok)
@@ -985,7 +992,10 @@ static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial
 				 layout.window.right, layout.window.bottom,
 				 SWP_NOZORDER | SWP_NOACTIVATE);
 
-	state.hFont = ui_theme_create_font(dpi, 12, FW_NORMAL);
+	/* WM_DPICHANGED can arrive while the window is being positioned below,
+	   so keep a font the handler already created instead of leaking it. */
+	if (!state.hFont)
+		state.hFont = ui_theme_create_font(dpi, 12, FW_NORMAL);
 	state.hLabel = CreateWindowExW(0, L"STATIC", prompt,
 								   WS_CHILD | WS_VISIBLE | SS_LEFT,
 								   0, 0, 0, 0,
@@ -1289,19 +1299,9 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		return 0;
 
 	case WM_COMMAND:
-		if (LOWORD(wParam) == IDM_ABOUT_OPEN_STORE)
+		if (LOWORD(wParam) == IDM_ABOUT_DIALOG)
 		{
-			OpenStorePage();
-			return 0;
-		}
-		if (LOWORD(wParam) == IDM_HELP_ISSUES)
-		{
-			RequestOpenUrl(SUPPORT_ISSUES_URL);
-			return 0;
-		}
-		if (LOWORD(wParam) == IDM_HELP_EMAIL)
-		{
-			RequestOpenUrl(SUPPORT_EMAIL_URL);
+			ShowAboutDialog();
 			return 0;
 		}
 		if (LOWORD(wParam) == IDM_TRIAL_BUY)
@@ -1516,6 +1516,204 @@ static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 	g_app.modal_depth--;
 }
 
+/* The About window's diagnostics text is fixed English support copy (Spec §7),
+   so every value below deliberately bypasses loc_str: the UI strings stay
+   localizable, the pasted support text does not. */
+typedef LONG (WINAPI *RtlGetVersionFn)(OSVERSIONINFOW *);
+
+static const wchar_t *DiagnosticsArchitecture(void)
+{
+#if defined(_M_ARM64)
+	return L"ARM64";
+#elif defined(_M_IX86)
+	return L"x86";
+#else
+	return L"x64";
+#endif
+}
+
+/* "10.0.22631": GetVersionEx would lie behind the compatibility shims, so read
+   the real build through RtlGetVersion. It is resolved dynamically so the
+   product keeps its existing import libraries. */
+static void DiagnosticsWindowsVersion(wchar_t *out, size_t cap)
+{
+	FARPROC proc = NULL;
+	RtlGetVersionFn rtl_get_version = NULL;
+	OSVERSIONINFOW info;
+	HMODULE ntdll;
+
+	if (!out || cap == 0)
+		return;
+	out[0] = L'\0';
+
+	ntdll = GetModuleHandleW(L"ntdll.dll");
+	if (ntdll)
+		proc = GetProcAddress(ntdll, "RtlGetVersion");
+	/* Copy the function pointer instead of casting it, which would trip the
+	   unsafe-conversion warning at /W4. */
+	CopyMemory(&rtl_get_version, &proc, sizeof(rtl_get_version));
+
+	ZeroMemory(&info, sizeof(info));
+	info.dwOSVersionInfoSize = sizeof(info);
+	if (rtl_get_version && rtl_get_version(&info) == 0 &&
+		SUCCEEDED(StringCchPrintfW(out, cap, L"%lu.%lu.%lu", info.dwMajorVersion,
+								   info.dwMinorVersion, info.dwBuildNumber)))
+		return;
+	StringCchCopyW(out, cap, L"unknown");
+}
+
+/* Fixed English preset names from Spec §7; the menu labels stay localized. */
+static const wchar_t *DiagnosticsPresetName(void)
+{
+	if (debounce_matches_preset(&g_app.debounce, &DEBOUNCE_PRESETS[DEBOUNCE_PRESET_DEFAULT]))
+		return L"Default (50ms)";
+	if (debounce_matches_preset(&g_app.debounce, &DEBOUNCE_PRESETS[DEBOUNCE_PRESET_OFFICE]))
+		return L"Office (60ms)";
+	if (debounce_matches_preset(&g_app.debounce, &DEBOUNCE_PRESETS[DEBOUNCE_PRESET_STRICT]))
+		return L"Strict (40ms)";
+	return L"Custom";
+}
+
+/* APP_VERSION_STRING is an ANSI literal (the .rc uses it too); the UI
+   diagnostics and version line need the same numbers as wide text. */
+static void FormatAppVersion(wchar_t *out, size_t cap)
+{
+	if (!out || cap == 0)
+		return;
+	StringCchPrintfW(out, cap, L"%d.%d.%d", APP_VERSION_MAJOR, APP_VERSION_MINOR,
+					 APP_VERSION_PATCH);
+}
+
+static void DiagnosticsLicenseName(wchar_t *out, size_t cap)
+{
+	if (!out || cap == 0)
+		return;
+	out[0] = L'\0';
+
+	switch (g_app.license.state)
+	{
+	case STORE_LICENSE_FULL:
+		StringCchCopyW(out, cap, L"Full");
+		break;
+	case STORE_LICENSE_TRIAL:
+		if (g_app.license.days_remaining == 1)
+			StringCchPrintfW(out, cap, L"Trial (1 day left)");
+		else
+			StringCchPrintfW(out, cap, L"Trial (%d days left)", g_app.license.days_remaining);
+		break;
+	case STORE_LICENSE_EXPIRED:
+		StringCchCopyW(out, cap, L"Expired");
+		break;
+	case STORE_LICENSE_UNKNOWN:
+	default:
+		StringCchCopyW(out, cap, L"Unknown");
+		break;
+	}
+}
+
+/* Assemble the Spec §7 support text and copy it. The balloon reports the
+   outcome; a failed format is treated as a failed copy. */
+static void CopyDiagnosticsText(void)
+{
+	UiDiagnostics diag;
+	wchar_t version[16];
+	wchar_t windows_version[32];
+	wchar_t license[64];
+	wchar_t text[1024];
+	bool copied;
+
+	ZeroMemory(&diag, sizeof(diag));
+	FormatAppVersion(version, ARRAYSIZE(version));
+	DiagnosticsWindowsVersion(windows_version, ARRAYSIZE(windows_version));
+	DiagnosticsLicenseName(license, ARRAYSIZE(license));
+
+	diag.version = version;
+	diag.channel = store_license_has_package_identity() ? L"Microsoft Store" : L"Portable";
+	diag.arch = DiagnosticsArchitecture();
+	diag.windows_version = windows_version;
+	diag.preset = DiagnosticsPresetName();
+	diag.license = license;
+	/* Expired pauses filtering even when the buttons still look enabled. */
+	diag.filtering_enabled = context_menu_filtering_available(g_app.license.state) &&
+							 debounce_is_any_monitored(&g_app.debounce);
+	diag.session_total = debounce_get_total_blocks(&g_app.debounce);
+	diag.cumulative_total = g_app.cumulative_blocks;
+	for (int i = 0; i < DEBOUNCE_BLOCK_TYPE_COUNT; i++)
+		diag.type_counts[i] = debounce_get_type_blocks(&g_app.debounce, (DebounceBlockType)i);
+	for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+		diag.button_counts[i] = debounce_get_button_blocks(&g_app.debounce, (MouseButton)i);
+
+	copied = ui_format_diagnostics(text, ARRAYSIZE(text), &diag) && ui_theme_copy_text(text);
+	if (copied)
+		RequestBalloon(BALLOON_TAG_ABOUT_COPY, LOC_ABOUT_WINDOW_TITLE, LOC_ABOUT_COPY_DONE, NIIF_INFO);
+	else
+		RequestBalloon(BALLOON_TAG_ABOUT_COPY, LOC_ABOUT_WINDOW_TITLE, LOC_ABOUT_COPY_FAILED, NIIF_WARNING);
+}
+
+/* Open the About window and run the action it returns. Re-entry is ignored:
+   the local modal loop can still dispatch a second menu command. */
+static void ShowAboutDialog(void)
+{
+	wchar_t version[16];
+	wchar_t version_line[128];
+	wchar_t trial_line[128];
+	const wchar_t *channel;
+	const wchar_t *trial = NULL;
+	AboutWindowInfo info;
+	AboutAction action;
+
+	if (g_app.modal_depth > 0)
+		return;
+
+	version_line[0] = L'\0';
+	trial_line[0] = L'\0';
+	channel = store_license_has_package_identity() ? loc_str(LOC_ABOUT_CHANNEL_STORE)
+												  : loc_str(LOC_ABOUT_CHANNEL_PORTABLE);
+	FormatAppVersion(version, ARRAYSIZE(version));
+	ui_format_version_line(version_line, ARRAYSIZE(version_line),
+						   loc_str(LOC_ABOUT_VERSION_FMT), version, channel);
+
+	/* TRIAL reuses the plural-aware formatter; EXPIRED has its own menu string. */
+	if (g_app.license.state == STORE_LICENSE_TRIAL)
+	{
+		if (loc_format_trial_text(trial_line, ARRAYSIZE(trial_line), g_app.license.days_remaining))
+			trial = trial_line;
+	}
+	else if (g_app.license.state == STORE_LICENSE_EXPIRED)
+	{
+		if (SUCCEEDED(StringCchCopyW(trial_line, ARRAYSIZE(trial_line),
+								 loc_str(LOC_TRIAL_EXPIRED_MENU))))
+			trial = trial_line;
+	}
+
+	info.version_line = version_line;
+	info.trial_line = trial;
+
+	g_app.modal_depth++;
+	action = about_window_show(g_app.hWnd, &info);
+	g_app.modal_depth--;
+
+	/* WM_ENDSESSION can tear the app down inside the window's modal loop. */
+	if (g_app.shut_down)
+		return;
+
+	switch (action)
+	{
+	case ABOUT_ACTION_COPY_DIAGNOSTICS:
+		CopyDiagnosticsText();
+		break;
+	case ABOUT_ACTION_REPORT_ISSUE:
+		RequestOpenUrl(SUPPORT_ISSUES_URL);
+		break;
+	case ABOUT_ACTION_OPEN_STORE:
+		RequestOpenUrl(STORE_PAGE_URL);
+		break;
+	case ABOUT_ACTION_NONE:
+	default:
+		break;
+	}
+}
+
 // Read the license outside the UI thread, once at startup. A Store call that
 // never answers gives up after LICENSE_STARTUP_QUERY_TIMEOUT_MS so it cannot
 // block the review prompt forever.
@@ -1540,11 +1738,6 @@ static void RequestLicenseQuery(void)
 	g_app.license.days_remaining = 0;
 	PostMessage(g_app.hWnd, WM_MOUSEFIX_LICENSE,
 				(WPARAM)g_app.license.state, (LPARAM)g_app.license.days_remaining);
-}
-
-static void OpenStorePage(void)
-{
-	RequestOpenUrl(STORE_PAGE_URL);
 }
 
 // Open the trial-purchase page (used when the trial has ended or is running).

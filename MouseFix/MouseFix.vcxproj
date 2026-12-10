@@ -213,9 +213,11 @@
     <ClCompile Include="src\core\input_target.c" />
     <ClCompile Include="src\core\mouse_hook.c" />
     <ClCompile Include="src\core\time_manager.c" />
+    <ClCompile Include="src\ui\about_window.c" />
     <ClCompile Include="src\ui\context_menu.c" />
     <ClCompile Include="src\ui\shell_worker.c" />
     <ClCompile Include="src\ui\tray_icon.c" />
+    <ClCompile Include="src\ui\ui_format.c" />
     <ClCompile Include="src\ui\ui_theme.c" />
     <ClCompile Include="src\utils\localization.c" />
     <ClCompile Include="src\utils\logger.c" />
@@ -234,8 +236,10 @@
     <ClInclude Include="src\core\mouse_hook.h" />
     <ClInclude Include="src\core\settings_migration.h" />
     <ClInclude Include="src\core\time_manager.h" />
+    <ClInclude Include="src\ui\about_window.h" />
     <ClInclude Include="src\ui\context_menu.h" />
     <ClInclude Include="src\ui\shell_worker.h" />
+    <ClInclude Include="src\ui\ui_format.h" />
     <ClInclude Include="src\ui\ui_geometry.h" />
     <ClInclude Include="src\ui\ui_theme.h" />
     <ClInclude Include="src\ui\tray_icon.h" />

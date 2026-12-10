@@ -1,6 +1,5 @@
 #include "context_menu.h"
 #include "../../menu_ids.h"
-#include "../../version.h"
 #include "../utils/localization.h"
 #include <strsafe.h>
 
@@ -52,7 +51,7 @@ bool context_menu_filtering_available(StoreLicenseState state)
 }
 
 // The ids whose handlers change filtering behaviour. Reset Statistics, About,
-// Help, the Store entry, Trial Buy and Exit stay usable when filtering pauses.
+// Trial Buy and Exit stay usable when filtering pauses.
 bool context_menu_is_filtering_command(UINT id)
 {
 	if (id == IDM_TOGGLE_ENABLE)
@@ -355,27 +354,10 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 
 	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
-	// Add About submenu. The only link is the Store page; it must not send
-	// users to the free repository, and nothing else leaves the machine.
-	HMENU hAbout = CreatePopupMenu();
-
-	wchar_t version_text[64];
-	StringCchPrintf(version_text, 64, L"v%d.%d.%d", APP_VERSION_MAJOR, APP_VERSION_MINOR, APP_VERSION_PATCH);
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, IDM_ABOUT_VERSION, version_text);
-
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_TAGLINE));
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_PRIVACY));
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_HELP_ISSUES, loc_str(LOC_HELP_ISSUES));
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_HELP_EMAIL, loc_str(LOC_HELP_EMAIL));
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
-
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_ABOUT_OPEN_STORE, loc_str(LOC_ABOUT_STORE));
-
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_COPYRIGHT));
-
-	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_POPUP, (UINT_PTR)hAbout, loc_str(LOC_ABOUT));
+	// About is a single entry that opens the native about window (Spec §3);
+	// the version, links and copyright now live in that window, not the menu.
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING,
+			   IDM_ABOUT_DIALOG, loc_str(LOC_ABOUT_MENU));
 
 	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 

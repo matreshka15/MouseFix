@@ -1058,7 +1058,7 @@ int main(void)
     CHECK(context_menu_is_filtering_command(IDM_PRESET_DEFAULT), "preset is a filtering command");
     CHECK(context_menu_is_filtering_command(IDM_SMART_DRAG_BASE + 0), "smart drag is a filtering command");
     CHECK(!context_menu_is_filtering_command(IDM_EXIT), "exit is not a filtering command");
-    CHECK(!context_menu_is_filtering_command(IDM_ABOUT_OPEN_STORE), "store is not a filtering command");
+    CHECK(!context_menu_is_filtering_command(IDM_ABOUT_DIALOG), "about dialog is not a filtering command");
 
     TEST("Quick threshold menu derives from the preset table");
     CHECK(context_menu_threshold_value(MOUSE_BUTTON_LEFT, 0) == 40, "left strict");

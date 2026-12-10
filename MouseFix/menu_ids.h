@@ -32,8 +32,5 @@
 #define IDM_SMART_DRAG_BASE (WM_USER + 50)
 
 // About menu IDs
-#define IDM_ABOUT_VERSION (WM_USER + 42)
-#define IDM_ABOUT_OPEN_STORE (WM_USER + 43)
+#define IDM_ABOUT_DIALOG (WM_USER + 60)
 #define IDM_TRIAL_BUY (WM_USER + 44)
-#define IDM_HELP_ISSUES (WM_USER + 45)
-#define IDM_HELP_EMAIL (WM_USER + 46)
