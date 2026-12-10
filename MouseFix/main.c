@@ -191,6 +191,19 @@ static bool ShowReviewPrompt(void);
 static void OpenReviewPage(void);
 static void OpenTrialPurchasePage(void);
 static void AccumulateCumulativeBlocks(void);
+static void ArmReleaseTimer(void);
+
+// Arm the deferred-release timer. SetTimer with the same id restarts the
+// countdown, so only arm it when it is not already running; otherwise a
+// continuous stream of events could keep pushing the release back.
+static void ArmReleaseTimer(void)
+{
+	if (!g_app.release_timer_active)
+	{
+		if (SetTimer(g_app.hWnd, 1, 15, NULL))
+			g_app.release_timer_active = true;
+	}
+}
 
 // Mouse hook callback
 static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_data)
@@ -204,15 +217,10 @@ static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_
 	// Process event directly - avoid creating intermediate structure
 	bool blocked = debounce_process_event(&app->debounce, event);
 
-	// A release may now be held back for confirmation; make sure the timer
-	// that flushes it is running. SetTimer with the same id restarts the
-	// countdown, so only arm it when it is not already running; otherwise a
-	// continuous stream of events could keep pushing the release back.
-	if (debounce_has_pending_releases(&app->debounce) && !app->release_timer_active)
-	{
-		if (SetTimer(app->hWnd, 1, 15, NULL))
-			app->release_timer_active = true;
-	}
+	// A release may now be held back for confirmation, or a deferred recovery
+	// batch may still need retrying: make sure the timer that flushes it is
+	// running.
+	ArmReleaseTimer();
 
 	if (blocked)
 		AccumulateCumulativeBlocks();
@@ -1446,8 +1454,12 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 	case WM_WTSSESSION_CHANGE:
 		// The release can land on the secure desktop while the session is
 		// locked, so the hook never sees it. Recover when the desktop returns.
+		// A recovery batch the inject queue refused is retried by the timer.
 		if (wParam == WTS_SESSION_UNLOCK)
-			debounce_recover_from_lost_input(&g_app.debounce);
+		{
+			if (!debounce_recover_from_lost_input(&g_app.debounce))
+				ArmReleaseTimer();
+		}
 		return 0;
 
 	case WM_POWERBROADCAST:
@@ -1456,7 +1468,8 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		// so answering them keeps its original meaning.
 		if (wParam == PBT_APMRESUMEAUTOMATIC)
 		{
-			debounce_recover_from_lost_input(&g_app.debounce);
+			if (!debounce_recover_from_lost_input(&g_app.debounce))
+				ArmReleaseTimer();
 			return TRUE;
 		}
 		break;

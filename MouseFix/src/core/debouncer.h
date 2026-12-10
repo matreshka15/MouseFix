@@ -145,6 +145,10 @@ typedef struct
     uint64_t test_time_us;
     bool use_test_time;
 
+    /* A recovery batch the inject queue refused. The release timer retries it
+       on every tick until it is queued; UI thread only. */
+    bool recoveryPending;
+
     /* Injected input is sent from this thread, never from the hook callback:
        SendInput on the hook thread deadlocks the whole input queue. The
        function pointer is swappable so the unit test can stub SendInput. */
@@ -171,8 +175,12 @@ void debounce_flush_all_ups(DebounceManager *manager);
 /* The desktop can come back with buttons the state machine still holds:
    the release happened while the session was locked, on the secure
    desktop, or during suspend. Queue one up for every held button and
-   reset the state so nothing is stuck down after unlock or resume. */
-void debounce_recover_from_lost_input(DebounceManager *manager);
+   reset the state so nothing is stuck down after unlock or resume.
+   Returns true when the whole batch of recovery UPs was queued and the
+   state was reset. False means the inject queue refused it: the state is
+   kept untouched and recoveryPending is set so the release timer retries
+   the batch until the worker drains the queue. */
+bool debounce_recover_from_lost_input(DebounceManager *manager);
 bool debounce_process_event(DebounceManager *manager, const MouseEvent *event);
 void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool enabled);
 DebounceButtonConfig debounce_get_button_config(DebounceManager *manager, MouseButton button);

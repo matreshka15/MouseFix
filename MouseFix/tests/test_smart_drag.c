@@ -1778,13 +1778,65 @@ int main(void)
         m.buttons[MOUSE_BUTTON_LEFT].replayInflight = true;
         m.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_CONFIRMING;
         m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued = true;
-        debounce_recover_from_lost_input(&m);
+        CHECK(debounce_recover_from_lost_input(&m), "all UPs queued");
         CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "left reset to IDLE");
         CHECK(m.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE, "right reset to IDLE");
         CHECK(!m.buttons[MOUSE_BUTTON_LEFT].replayInflight, "inflight flag cleared");
         CHECK(!m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued, "queued release gate cleared");
         CHECK(m.inject_count >= 2, "one UP queued per held button");
         CHECK(m.inject_count <= MOUSE_BUTTON_COUNT, "no UP for idle buttons");
+        debounce_cleanup(&m);
+    }
+
+    TEST("Lost-input recovery retries when the inject queue is full");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "recovery retry init");
+        clear_queue(&m);
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
+        m.inject_count = DEBOUNCE_INJECT_QUEUE_CAP;      /* worker is stuck */
+        CHECK(!debounce_recover_from_lost_input(&m),
+              "recovery reports the deferred batch");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED,
+              "state is kept while the queue is full");
+        CHECK(debounce_has_pending_releases(&m), "the release timer stays armed");
+
+        clear_queue(&m);                                 /* worker drained */
+        debounce_check_deferred_releases(&m);
+        CHECK(m.inject_count >= 1, "the UP is queued on the retry");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "the button is released after the retry");
+        CHECK(!m.recoveryPending, "the pending flag is cleared");
+        debounce_cleanup(&m);
+    }
+
+    TEST("A drag press during a queued release is replayed after it");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "queued drag replay init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 6000000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 6000000 - 151000;
+        m.buttons[MOUSE_BUTTON_LEFT].releaseWasDrag = true;
+        debounce_check_deferred_releases(&m);            /* queues the release */
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "the release is queued");
+
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.is_down = true;
+        down.timestamp = m.test_time_us + 100000;
+        CHECK(debounce_process_event(&m, &down),
+              "the press is swallowed and replayed");
+        CHECK(m.inject_count == 3, "release then replay up+down are queued");
+        CHECK(m.inject_queue[0].kind == DEBOUNCE_INJECT_PENDING_RELEASE,
+              "release first");
+        CHECK(m.inject_queue[2].kind == DEBOUNCE_INJECT_REPLAY_END,
+              "replay last");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED,
+              "the replayed press owns the button");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].replayInflight, "the replay is in flight");
         debounce_cleanup(&m);
     }
 
