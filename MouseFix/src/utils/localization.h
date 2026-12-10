@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <wchar.h>
 
 /* UI strings. Language follows the Windows display language:
@@ -71,11 +73,48 @@ typedef enum
     LOC_TOOLTIP_TRIAL_ENDED,
     LOC_ALREADY_RUNNING_ELEVATED,
     LOC_ALREADY_EXITING,
+    /* About and statistics UI (1.0.15, design spec section 10). New ids are
+       appended so the existing numeric values stay stable; the English and
+       Chinese tables must list every entry in this exact order. */
+    LOC_ABOUT_MENU,
+    LOC_ABOUT_WINDOW_TITLE,
+    LOC_ABOUT_VERSION_FMT,
+    LOC_ABOUT_CHANNEL_STORE,
+    LOC_ABOUT_CHANNEL_PORTABLE,
+    LOC_ABOUT_COPY_DIAG,
+    LOC_ABOUT_OPEN_STORE,
+    LOC_ABOUT_COPY_DONE,
+    LOC_ABOUT_COPY_FAILED,
+    LOC_STATS_MENU_FMT,
+    LOC_STATS_TITLE,
+    LOC_STATS_SESSION_LABEL,
+    LOC_STATS_CUMULATIVE_FMT,
+    LOC_STATS_WHY,
+    LOC_STATS_TYPE_BOUNCE,
+    LOC_STATS_TYPE_BOUNCE_DESC,
+    LOC_STATS_TYPE_DRAG,
+    LOC_STATS_TYPE_DRAG_DESC,
+    LOC_STATS_TYPE_WHEEL,
+    LOC_STATS_TYPE_WHEEL_DESC,
+    LOC_STATS_KEYS,
+    LOC_STATS_RESET,
+    LOC_STATS_RESET_NOTE,
+    LOC_STATS_EMPTY,
+    /* English needs a distinct singular trial label; Chinese reuses the same
+       text for both counts, so its two entries are identical. */
+    LOC_TRIAL_DAY_LEFT_ONE,
     LOC_COUNT
 } LocId;
 
 const wchar_t *loc_str(LocId id);
 const wchar_t *loc_button_name(int button);
+
+/* Format the trial label for the given number of remaining days. The
+   singular/plural choice lives here so no caller repeats it: English picks
+   LOC_TRIAL_DAY_LEFT_ONE for exactly one day and LOC_TRIAL_DAYS_LEFT for every
+   other count, while Chinese uses the same text for both. Callers pass a
+   64-character buffer or larger; returns false when the text does not fit. */
+bool loc_format_trial_text(wchar_t *out, size_t cap, int days);
 
 /* Test hook: 0 = English, 1 = Simplified Chinese, -1 = auto-detect again.
    Production code never calls this; menu strings follow the Windows UI

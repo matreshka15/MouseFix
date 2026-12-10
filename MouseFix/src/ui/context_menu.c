@@ -36,15 +36,12 @@ int context_menu_threshold_value(MouseButton button, int index)
 	}
 }
 
-// Format the trial label into the caller's 64-char-or-larger buffer. The old
-// 32-char threshold buffer truncated the English copy, so callers must check
-// this result instead of inserting whatever StringCchPrintf left behind.
+// Thin wrapper kept for the existing menu callers: the singular/plural choice
+// lives in the localization layer (loc_format_trial_text), so this function no
+// longer carries any copy or grammar logic of its own.
 bool context_menu_format_trial_text(wchar_t *out, size_t cap, int days)
 {
-	if (!out || cap == 0)
-		return false;
-
-	return SUCCEEDED(StringCchPrintf(out, cap, loc_str(LOC_TRIAL_DAYS_LEFT), days));
+	return loc_format_trial_text(out, cap, days);
 }
 
 // Filtering runs only while the trial is live. EXPIRED means the hook passes

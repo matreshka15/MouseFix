@@ -746,6 +746,114 @@ int main(void)
         loc_set_language(-1);
     }
 
+    /* Spec §10: every new About/statistics string exists in both languages with
+       the agreed verbatim copy. Comparing the whole string, not just
+       non-emptiness, pins punctuation (U+2026 ellipsis, the " · " separator)
+       and the exact wording against future drift. */
+    TEST("About and statistics strings match the spec in both languages");
+    {
+        static const struct
+        {
+            LocId id;
+            const char *name;
+            const wchar_t *en;
+            const wchar_t *zh;
+        } expected[] = {
+            {LOC_ABOUT_MENU, "LOC_ABOUT_MENU", L"About MouseFix…", L"关于 MouseFix…"},
+            {LOC_ABOUT_WINDOW_TITLE, "LOC_ABOUT_WINDOW_TITLE", L"About MouseFix", L"关于 MouseFix"},
+            {LOC_ABOUT_VERSION_FMT, "LOC_ABOUT_VERSION_FMT", L"Version %s · %s", L"版本 %s · %s"},
+            {LOC_ABOUT_CHANNEL_STORE, "LOC_ABOUT_CHANNEL_STORE", L"Microsoft Store", L"Microsoft Store 版"},
+            {LOC_ABOUT_CHANNEL_PORTABLE, "LOC_ABOUT_CHANNEL_PORTABLE", L"Portable", L"便携版"},
+            {LOC_ABOUT_COPY_DIAG, "LOC_ABOUT_COPY_DIAG", L"Copy diagnostics", L"复制诊断信息"},
+            {LOC_ABOUT_OPEN_STORE, "LOC_ABOUT_OPEN_STORE", L"Open Store", L"打开商店"},
+            {LOC_ABOUT_COPY_DONE, "LOC_ABOUT_COPY_DONE", L"Diagnostics copied to clipboard",
+             L"诊断信息已复制到剪贴板"},
+            {LOC_ABOUT_COPY_FAILED, "LOC_ABOUT_COPY_FAILED", L"Copy failed. Try again.", L"复制失败，请重试"},
+            {LOC_STATS_MENU_FMT, "LOC_STATS_MENU_FMT", L"Total blocked: %s…", L"累计拦截 %s 次…"},
+            {LOC_STATS_TITLE, "LOC_STATS_TITLE", L"What MouseFix blocked", L"拦截统计"},
+            {LOC_STATS_SESSION_LABEL, "LOC_STATS_SESSION_LABEL", L"Mis-clicks blocked this session",
+             L"本次运行拦截的误操作"},
+            {LOC_STATS_CUMULATIVE_FMT, "LOC_STATS_CUMULATIVE_FMT", L"%s in total", L"累计 %s 次"},
+            {LOC_STATS_WHY, "LOC_STATS_WHY", L"What was blocked", L"为什么被拦下"},
+            {LOC_STATS_TYPE_BOUNCE, "LOC_STATS_TYPE_BOUNCE", L"Double-click bounce", L"误双击"},
+            {LOC_STATS_TYPE_BOUNCE_DESC, "LOC_STATS_TYPE_BOUNCE_DESC", L"One click reported as two",
+             L"一次点击被识别成两次"},
+            {LOC_STATS_TYPE_DRAG, "LOC_STATS_TYPE_DRAG", L"Drag misfire", L"拖拽误触"},
+            {LOC_STATS_TYPE_DRAG_DESC, "LOC_STATS_TYPE_DRAG_DESC", L"An early release was caught",
+             L"拖拽中意外松开，被自动接住"},
+            {LOC_STATS_TYPE_WHEEL, "LOC_STATS_TYPE_WHEEL", L"Wheel jitter", L"滚轮倒跳"},
+            {LOC_STATS_TYPE_WHEEL_DESC, "LOC_STATS_TYPE_WHEEL_DESC",
+             L"A reversed wheel step was corrected", L"滚轮回跳一格，被自动修正"},
+            {LOC_STATS_KEYS, "LOC_STATS_KEYS", L"By button", L"按键来源"},
+            {LOC_STATS_RESET, "LOC_STATS_RESET", L"Reset this session", L"重置本次统计"},
+            {LOC_STATS_RESET_NOTE, "LOC_STATS_RESET_NOTE", L"Totals are kept", L"累计数字不受影响"},
+            {LOC_STATS_EMPTY, "LOC_STATS_EMPTY", L"No data yet", L"暂无数据"},
+            {LOC_TRIAL_DAY_LEFT_ONE, "LOC_TRIAL_DAY_LEFT_ONE", L"Trial: 1 day left · Buy full version",
+             L"试用还剩 1 天 · 购买完整版"},
+        };
+
+        for (int lang = 0; lang < 2; lang++)
+        {
+            loc_set_language(lang);
+            for (int i = 0; i < (int)(sizeof(expected) / sizeof(expected[0])); i++)
+            {
+                const wchar_t *want = lang == 0 ? expected[i].en : expected[i].zh;
+                char msg[96];
+                snprintf(msg, ARRAYSIZE(msg), "%s %s", expected[i].name, lang == 0 ? "EN" : "ZH");
+                CHECK(wcscmp(loc_str(expected[i].id), want) == 0, msg);
+            }
+        }
+        loc_set_language(-1);
+    }
+
+    TEST("About copyright credits CodingTech in both languages");
+    {
+        loc_set_language(0);
+        CHECK(wcscmp(loc_str(LOC_ABOUT_COPYRIGHT), L"© 2026 CodingTech") == 0, "EN copyright");
+        loc_set_language(1);
+        CHECK(wcscmp(loc_str(LOC_ABOUT_COPYRIGHT), L"© 2026 CodingTech") == 0, "ZH copyright");
+        loc_set_language(-1);
+    }
+
+    /* Spec §10/§11: the singular/plural choice lives in the localization layer.
+       Only English needs a distinct singular string; Chinese reuses one text for
+       both counts. The context-menu formatter must delegate, not re-implement. */
+    TEST("Trial day text picks singular or plural in the localization layer");
+    {
+        wchar_t buf[64];
+        loc_set_language(0);
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 1), "EN one day formats");
+        CHECK(wcscmp(buf, L"Trial: 1 day left · Buy full version") == 0, "EN one day is singular");
+        CHECK(wcsstr(buf, L"1 days") == NULL, "EN one day never says 1 days");
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 7), "EN seven days formats");
+        CHECK(wcscmp(buf, L"Trial: 7 days left · Buy full version") == 0, "EN seven days is plural");
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 1) &&
+                  wcscmp(buf, L"Trial: 1 day left · Buy full version") == 0,
+              "the context-menu wrapper delegates the singular choice");
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 7) &&
+                  wcscmp(buf, L"Trial: 7 days left · Buy full version") == 0,
+              "the context-menu wrapper delegates the plural choice");
+
+        loc_set_language(1);
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 1) &&
+                  wcscmp(buf, L"试用还剩 1 天 · 购买完整版") == 0,
+              "ZH one day");
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 7) &&
+                  wcscmp(buf, L"试用还剩 7 天 · 购买完整版") == 0,
+              "ZH seven days");
+        CHECK(wcsstr(buf, L"购买完整版") != NULL, "ZH keeps the call to action");
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 1) &&
+                  wcscmp(buf, L"试用还剩 1 天 · 购买完整版") == 0,
+              "ZH wrapper one day");
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 7) &&
+                  wcscmp(buf, L"试用还剩 7 天 · 购买完整版") == 0,
+              "ZH wrapper seven days");
+
+        CHECK(!loc_format_trial_text(NULL, ARRAYSIZE(buf), 7), "NULL buffer reports failure");
+        CHECK(!loc_format_trial_text(buf, 0, 7), "zero capacity reports failure");
+        loc_set_language(-1);
+    }
+
     /* A source/portable run has no MSIX StartupTask, so the packaged first-run
        copy ("it starts with Windows") is untrue; use the startup-folder copy. */
     TEST("First-run hint tells portable users how to start at login");

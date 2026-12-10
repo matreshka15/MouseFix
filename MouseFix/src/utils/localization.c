@@ -1,6 +1,7 @@
 ﻿#include "localization.h"
 #include <windows.h>
 #include <stdbool.h>
+#include <strsafe.h>
 
 /* Keep the two tables in the same order as LocId. */
 static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
@@ -49,7 +50,7 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"Filters double clicks, reversed wheel steps and dropped drags",
     L"No telemetry. Mouse data stays on this PC.",
     L"Microsoft Store page",
-    L"© 2026 Hank Li",
+    L"© 2026 CodingTech",
     L"Report an issue",
     L"Email the developer",
     L"Could not open the link.",
@@ -69,6 +70,33 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"MouseFix - trial ended, click to buy",
     L"MouseFix is already running as administrator. Quit that copy first.",
     L"Another MouseFix is still shutting down. Try again in a few seconds.",
+    /* About and statistics UI (1.0.15, design spec section 10). Same order as
+       LocId: keep this list and the Chinese one in lockstep. */
+    L"About MouseFix…",
+    L"About MouseFix",
+    L"Version %s · %s",
+    L"Microsoft Store",
+    L"Portable",
+    L"Copy diagnostics",
+    L"Open Store",
+    L"Diagnostics copied to clipboard",
+    L"Copy failed. Try again.",
+    L"Total blocked: %s…",
+    L"What MouseFix blocked",
+    L"Mis-clicks blocked this session",
+    L"%s in total",
+    L"What was blocked",
+    L"Double-click bounce",
+    L"One click reported as two",
+    L"Drag misfire",
+    L"An early release was caught",
+    L"Wheel jitter",
+    L"A reversed wheel step was corrected",
+    L"By button",
+    L"Reset this session",
+    L"Totals are kept",
+    L"No data yet",
+    L"Trial: 1 day left · Buy full version",
 };
 
 static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
@@ -117,7 +145,7 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"过滤鼠标老化后的连击、滚轮倒跳和误拖拽",
     L"没有遥测，鼠标数据不会离开这台电脑",
     L"Microsoft Store 页面",
-    L"© 2026 Hank Li",
+    L"© 2026 CodingTech",
     L"反馈问题",
     L"发邮件给作者",
     L"链接没有打开。",
@@ -137,6 +165,32 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"MouseFix — 试用已结束，点击购买",
     L"MouseFix 正在以管理员身份运行，请先退出那个实例。",
     L"另一个 MouseFix 正在退出，请几秒后重试。",
+    /* 关于与统计界面（1.0.15，设计规范第 10 节）。与英文表同序同长度。 */
+    L"关于 MouseFix…",
+    L"关于 MouseFix",
+    L"版本 %s · %s",
+    L"Microsoft Store 版",
+    L"便携版",
+    L"复制诊断信息",
+    L"打开商店",
+    L"诊断信息已复制到剪贴板",
+    L"复制失败，请重试",
+    L"累计拦截 %s 次…",
+    L"拦截统计",
+    L"本次运行拦截的误操作",
+    L"累计 %s 次",
+    L"为什么被拦下",
+    L"误双击",
+    L"一次点击被识别成两次",
+    L"拖拽误触",
+    L"拖拽中意外松开，被自动接住",
+    L"滚轮倒跳",
+    L"滚轮回跳一格，被自动修正",
+    L"按键来源",
+    L"重置本次统计",
+    L"累计数字不受影响",
+    L"暂无数据",
+    L"试用还剩 1 天 · 购买完整版",
 };
 
 /* Compile-time check that both tables cover every LocId. */
@@ -165,6 +219,18 @@ const wchar_t *loc_str(LocId id)
         id = LOC_TOTAL_BLOCKED;
 
     return use_chinese() ? STRINGS_ZH[id] : STRINGS_EN[id];
+}
+
+/* The only pluralized UI copy: exactly one remaining day gets the singular
+   English label, every other count reuses the plural. Chinese supplies the same
+   text for both entries, so the choice is language-independent. */
+bool loc_format_trial_text(wchar_t *out, size_t cap, int days)
+{
+    if (!out || cap == 0)
+        return false;
+
+    LocId id = (days == 1) ? LOC_TRIAL_DAY_LEFT_ONE : LOC_TRIAL_DAYS_LEFT;
+    return SUCCEEDED(StringCchPrintfW(out, cap, loc_str(id), days));
 }
 
 /* Test hook so a unit test can pin both languages on any machine. */
