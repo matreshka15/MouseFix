@@ -2,6 +2,38 @@
 
 MouseFix ships through the Microsoft Store. This file records what changed in the source.
 
+## 1.0.14 — 2026-12-10
+
+- The tray icon and shell calls now run on a background worker. The thread that installs the global mouse hook no longer makes Shell calls, so a slow Explorer or a hung Store query cannot freeze input; initialization installs the hook last, and the "never block the hook thread" rule is written down next to the hook.
+- Once the trial has ended, the tray menu greys out the filtering controls and says filtering is paused, and the tooltip agrees; a threshold can no longer look changeable while nothing filters.
+- Starting a second instance now reports a failed hand-off (an elevated instance, or a process that cannot exit in time) instead of closing silently.
+- After an unlock or resume from sleep, a recovery release that hits a full injection queue is retried instead of dropped, so the first real click is not swallowed.
+- A press that arrives after a queued drag release is replayed instead of being swallowed.
+- A reversed wheel notch is blocked once per reversal instead of eating the whole notch.
+- On exit, a button still held gets its release flushed even when the injector stops late.
+- The first-run and trial-ended balloons record "shown" only after the notification succeeds, so an Explorer restart does not lose them.
+- The review prompt defaults to "No thanks" and closes with Esc.
+- The hook path caches the target window's integrity level instead of querying it for every event.
+- Removed dead code and the duplicated time and threshold sources; the debouncer and the quick-threshold menu each read one source.
+- Engineering: test and harness builds are /W4 /WX, `run_tests.ps1` gates on the exact test and check counts and fails on a mismatch, `package.ps1` rebuilds before packaging and writes `sha256.txt`, `verify.ps1 -ExpectedSha256` pins the bundle hash, and CI publishes the bundle, its hash and the source commit with the tag run. The version still comes from a single macro; x86 configurations stay for manual builds but the default release is still x64 + ARM64.
+- 108 test groups, 606 assertions in a normal account; restricted accounts run 582 checks with 6 skips. Release evidence: [docs/releases/1.0.14-verification.md](docs/releases/1.0.14-verification.md).
+
+中文
+
+- 托盘图标和 Shell 调用移到后台 worker 线程。安装全局鼠标钩子的线程不再调用 Shell 接口，资源管理器变慢或商店查询卡死都不会冻结输入；初始化把装钩子放到最后，并把「钩子线程不得阻塞」这条不变量写在钩子模块旁。
+- 试用结束后，托盘菜单把过滤相关项置灰、标明过滤已暂停，tooltip 与之一致；不会再出现「阈值看起来能改，但其实没有过滤」。
+- 启动第二个实例时，交接失败（已有提权实例，或旧进程来不及退出）会明确提示，不再静默退出。
+- 解锁或从休眠恢复后，补发松开时遇到注入队列满会重试而不是丢弃，恢复后的第一次真实点击不会被吞掉。
+- 拖拽松开已排队后又到来的按下会被重放，不再被吞掉。
+- 滚轮反向只拦截一次，不会把整格都吃掉。
+- 退出时即使注入线程停得晚，仍会补发仍按着的按键。
+- 首启和试用到期气球只有在通知真正发出后才记录「已显示」，资源管理器重启后不会再丢。
+- 评价弹窗默认按钮是「不用了，谢谢」，Esc 可关闭。
+- 钩子路径缓存目标窗口的完整性级别，不再每个事件都查询。
+- 清掉死代码，并把时间源和阈值表合并到唯一来源：debouncer 与快捷阈值菜单不再各存一份。
+- 工程改动：测试和 harness 构建启用 /W4 /WX，`run_tests.ps1` 对测试组数和断言数做门禁、不符即失败；`package.ps1` 打包前先重建并写 `sha256.txt`，`verify.ps1 -ExpectedSha256` 固定 bundle 哈希，CI 随 tag 发布 bundle、哈希与源码 commit。版本号仍由同一个宏派生；x86 配置保留给手动构建，默认发布仍是 x64 + ARM64。
+- 108 组、606 项断言，正常账户全部通过；受限账户跑 582 项、跳过 6 项。发布证据见 [docs/releases/1.0.14-verification.md](docs/releases/1.0.14-verification.md)。
+
 ## 1.0.13 — 2026-12-09
 
 - Read the Store license once at startup. Opening the tray menu no longer re-queries it; after buying in the Store, restart MouseFix to resume filtering, and the menu and the trial-ended hint say so.
