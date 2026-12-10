@@ -3329,6 +3329,243 @@ int main(void)
         debounce_cleanup(&m);
     }
 
+    /* Spec 6.1: every blocked event is attributed to exactly one protection
+       type, so the three type counters, the total and the per-button sum stay
+       equal over a mixed gesture. */
+    TEST("Blocked events are counted per protection type");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "type count init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 1000000;
+        m.can_inject_to_target = allow_injection;
+        debounce_set_monitored(&m, MOUSE_BUTTON_LEFT, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_LEFT, 50, 1, 200);
+        debounce_set_monitored(&m, MOUSE_BUTTON_WHEEL, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+        debounce_set_smart_drag(&m, MOUSE_BUTTON_LEFT, true);
+
+        uint32_t sum;
+        int i;
+
+        /* One rapid double click: the second DOWN inside the threshold is a
+           bounce and is attributed to BOUNCE. */
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.is_down = true;
+        down.timestamp = m.test_time_us;
+        down.x = 100;
+        down.y = 100;
+        CHECK(!debounce_process_event(&m, &down), "click DOWN passes");
+
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = m.test_time_us + 60000; /* 60ms click */
+        CHECK(!debounce_process_event(&m, &up), "click UP passes");
+
+        MouseEvent bounce_down = down;
+        bounce_down.timestamp = m.test_time_us + 80000; /* 20ms after the UP */
+        CHECK(debounce_process_event(&m, &bounce_down), "bounce DOWN is filtered");
+
+        MouseEvent bounce_up = up;
+        bounce_up.timestamp = m.test_time_us + 140000;
+        CHECK(debounce_process_event(&m, &bounce_up), "bounce UP is filtered");
+
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 1,
+              "the bounce pair counts one BOUNCE block");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) == 0,
+              "the bounce pair counts no DRAG block");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 0,
+              "the bounce pair counts no WHEEL block");
+        CHECK(debounce_get_total_blocks(&m) == 1, "one block after the bounce");
+
+        /* One reversed wheel notch inside the wheel threshold: WHEEL. */
+        MouseEvent wheel_plus = {0};
+        wheel_plus.button = MOUSE_BUTTON_WHEEL;
+        wheel_plus.data = 120;
+        wheel_plus.timestamp = m.test_time_us + 1000000;
+        CHECK(!debounce_process_event(&m, &wheel_plus), "first wheel notch passes");
+
+        MouseEvent wheel_minus = wheel_plus;
+        wheel_minus.data = -120;
+        wheel_minus.timestamp = m.test_time_us + 1010000; /* 10ms later */
+        CHECK(debounce_process_event(&m, &wheel_minus), "reversed wheel notch is filtered");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 1,
+              "the reversed notch counts one WHEEL block");
+        CHECK(debounce_get_total_blocks(&m) == 2, "two blocks after the wheel reversal");
+
+        /* One Smart Drag catch of a held release: entering CONFIRMING is
+           itself a blocked release and is attributed to DRAG. */
+        MouseEvent drag_down = {0};
+        drag_down.button = MOUSE_BUTTON_LEFT;
+        drag_down.is_down = true;
+        drag_down.timestamp = m.test_time_us + 2000000;
+        drag_down.x = 100;
+        drag_down.y = 100;
+        CHECK(!debounce_process_event(&m, &drag_down), "drag DOWN passes");
+
+        MouseEvent drag_up = drag_down;
+        drag_up.is_down = false;
+        drag_up.timestamp = m.test_time_us + 2300000; /* 300ms hold */
+        CHECK(debounce_process_event(&m, &drag_up), "held release is caught by Smart Drag");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+              "the caught release enters CONFIRMING");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) == 1,
+              "the caught release counts one DRAG block");
+
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 1, "bounce count still one");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) == 1, "drag count is one");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 1, "wheel count is one");
+        CHECK(debounce_get_total_blocks(&m) == 3, "the mixed gesture counts three blocks");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) +
+                  debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) +
+                  debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) ==
+              debounce_get_total_blocks(&m),
+              "type counters sum to the total");
+
+        sum = 0;
+        for (i = 0; i < MOUSE_BUTTON_COUNT; i++)
+            sum += debounce_get_button_blocks(&m, (MouseButton)i);
+        CHECK(sum == debounce_get_total_blocks(&m), "per-button sum equals the total");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_TYPE_COUNT) == 0,
+              "an out-of-range type reads zero");
+        debounce_cleanup(&m);
+    }
+
+    /* Spec 6.1: the reset clears the type counters together with the existing
+       per-button and total counters, and does not touch cumulative history
+       (which lives outside the debouncer). */
+    TEST("Reset statistics clears the type counters");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "type reset init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 2000000;
+        m.can_inject_to_target = allow_injection;
+        debounce_set_monitored(&m, MOUSE_BUTTON_LEFT, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_LEFT, 50, 1, 200);
+        debounce_set_monitored(&m, MOUSE_BUTTON_WHEEL, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+        debounce_set_smart_drag(&m, MOUSE_BUTTON_LEFT, true);
+
+        /* Make one BOUNCE and one WHEEL block, then reset. */
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.is_down = true;
+        down.timestamp = m.test_time_us;
+        down.x = 10;
+        down.y = 10;
+        CHECK(!debounce_process_event(&m, &down), "click DOWN passes");
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = m.test_time_us + 60000;
+        CHECK(!debounce_process_event(&m, &up), "click UP passes");
+        MouseEvent bounce = down;
+        bounce.timestamp = m.test_time_us + 80000;
+        CHECK(debounce_process_event(&m, &bounce), "bounce DOWN is filtered");
+
+        MouseEvent bounce_up = up;
+        bounce_up.timestamp = m.test_time_us + 140000;
+        CHECK(debounce_process_event(&m, &bounce_up), "bounce UP is filtered");
+
+        MouseEvent wheel_plus = {0};
+        wheel_plus.button = MOUSE_BUTTON_WHEEL;
+        wheel_plus.data = 120;
+        wheel_plus.timestamp = m.test_time_us + 1000000;
+        CHECK(!debounce_process_event(&m, &wheel_plus), "first wheel notch passes");
+        MouseEvent wheel_minus = wheel_plus;
+        wheel_minus.data = -120;
+        wheel_minus.timestamp = m.test_time_us + 1010000;
+        CHECK(debounce_process_event(&m, &wheel_minus), "reversed wheel notch is filtered");
+
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 1 &&
+              debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 1 &&
+              debounce_get_total_blocks(&m) == 2,
+              "two blocks of two types before the reset");
+
+        debounce_reset_statistics(&m);
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 0 &&
+              debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) == 0 &&
+              debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 0,
+              "reset clears every type counter");
+        CHECK(debounce_get_total_blocks(&m) == 0, "reset clears the total");
+        uint32_t sum = 0;
+        for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+            sum += debounce_get_button_blocks(&m, (MouseButton)i);
+        CHECK(sum == 0, "reset clears the per-button counters");
+
+        /* A later DRAG block increments only DRAG and the total: nothing else
+           corrupts the counters after a reset. */
+        MouseEvent drag_down = {0};
+        drag_down.button = MOUSE_BUTTON_LEFT;
+        drag_down.is_down = true;
+        drag_down.timestamp = m.test_time_us + 3000000;
+        drag_down.x = 10;
+        drag_down.y = 10;
+        CHECK(!debounce_process_event(&m, &drag_down), "drag DOWN passes");
+        MouseEvent drag_up = drag_down;
+        drag_up.is_down = false;
+        drag_up.timestamp = m.test_time_us + 3300000; /* 300ms hold */
+        CHECK(debounce_process_event(&m, &drag_up), "held release is caught by Smart Drag");
+
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) == 1,
+              "the post-reset drag counts one DRAG block");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 0 &&
+              debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 0,
+              "the post-reset drag leaves the other types at zero");
+        CHECK(debounce_get_total_blocks(&m) == 1, "the post-reset drag counts one block");
+        sum = 0;
+        for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+            sum += debounce_get_button_blocks(&m, (MouseButton)i);
+        CHECK(sum == debounce_get_total_blocks(&m),
+              "the invariant still holds after a reset");
+        debounce_cleanup(&m);
+    }
+
+    /* Controller ruling R2: a duplicate DOWN while PRESSED is the same
+       physical press reported again, so it is swallowed and counted as a
+       BOUNCE block to keep the type counters summing to the total. */
+    TEST("A duplicate DOWN counts as a BOUNCE block");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "duplicate count init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 3000000;
+        debounce_set_monitored(&m, MOUSE_BUTTON_LEFT, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_LEFT, 50, 1, 200);
+
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.is_down = true;
+        down.timestamp = m.test_time_us;
+        down.x = 10;
+        down.y = 10;
+        CHECK(!debounce_process_event(&m, &down), "first DOWN passes");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED,
+              "first DOWN enters PRESSED");
+
+        MouseEvent dup = down;
+        dup.timestamp = m.test_time_us + 200;
+        CHECK(debounce_process_event(&m, &dup), "duplicate DOWN is swallowed");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 1,
+              "the duplicate DOWN counts one BOUNCE block");
+        CHECK(debounce_get_total_blocks(&m) == 1, "the duplicate DOWN counts one block");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_LEFT) == 1,
+              "the duplicate DOWN is counted on its button");
+
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = m.test_time_us + 50000;
+        CHECK(!debounce_process_event(&m, &up), "real UP passes");
+        CHECK(debounce_get_total_blocks(&m) == 1, "the real UP adds no block");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 1,
+              "the real UP adds no BOUNCE block");
+        debounce_cleanup(&m);
+    }
+
     TEST("Mouse hook maps Windows messages to buttons");
     {
         MSLLHOOKSTRUCT hook_data;

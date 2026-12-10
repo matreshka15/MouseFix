@@ -713,6 +713,7 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
                 !data->wheelReversalLatched)
             {
                 data->blocks++;
+                manager->type_blocks[DEBOUNCE_BLOCK_WHEEL]++;
                 data->wheelReversalLatched = true;
                 should_block = true;
             }
@@ -744,6 +745,7 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
                 {
                     data->state = BTN_STATE_BLOCKED;
                     data->blocks++;
+                    manager->type_blocks[DEBOUNCE_BLOCK_BOUNCE]++;
                     should_block = true;
                 }
                 else
@@ -760,6 +762,7 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
                    physical press reported twice. Swallow the duplicate but
                    keep PRESSED so the real up still reaches the app. */
                 data->blocks++;
+                manager->type_blocks[DEBOUNCE_BLOCK_BOUNCE]++;
                 should_block = true;
                 break;
 
@@ -846,6 +849,11 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
                         data->state = BTN_STATE_CONFIRMING;
                         data->confirmStartTime = now;
                         data->releaseWasDrag = movedPastThreshold;
+                        /* Catching the release is a blocked event too: it is
+                           withheld from the target until the confirm window
+                           ends. Attribute it to DRAG once per held release. */
+                        data->blocks++;
+                        manager->type_blocks[DEBOUNCE_BLOCK_DRAG]++;
                         should_block = true;
                     }
                     else
@@ -1321,6 +1329,17 @@ uint32_t debounce_get_total_blocks(DebounceManager *manager)
     return total;
 }
 
+uint32_t debounce_get_type_blocks(DebounceManager *manager, DebounceBlockType type)
+{
+    if (!manager || !manager->cs_ready || type < 0 || type >= DEBOUNCE_BLOCK_TYPE_COUNT)
+        return 0;
+
+    EnterCriticalSection(&manager->cs);
+    uint32_t blocks = manager->type_blocks[type];
+    LeaveCriticalSection(&manager->cs);
+    return blocks;
+}
+
 /* Injection batches the queue had to drop. Diagnostic only: the shutdown log
    in Debug builds prints this so a dropped release is not silent. */
 uint32_t debounce_get_dropped_batches(DebounceManager *manager)
@@ -1440,5 +1459,8 @@ void debounce_reset_statistics(DebounceManager *manager)
             manager->buttons[i].releaseSerial++;
         }
     }
+    /* The type counters mirror the per-button counters, so they are cleared
+       with them. Cumulative history lives outside the debouncer. */
+    memset(manager->type_blocks, 0, sizeof(manager->type_blocks));
     LeaveCriticalSection(&manager->cs);
 }

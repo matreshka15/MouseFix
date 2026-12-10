@@ -36,6 +36,18 @@ typedef enum
 
 extern const DebouncePreset DEBOUNCE_PRESETS[DEBOUNCE_PRESET_COUNT];
 
+/* Why a blocked event was blocked. Every event that increments a button's
+   blocks count is attributed to exactly one type, so the three type counters
+   always sum to the same total as the per-button counters. The order is fixed
+   and shared with UiDiagnostics.type_counts: bounce, drag, wheel. */
+typedef enum
+{
+    DEBOUNCE_BLOCK_BOUNCE = 0,
+    DEBOUNCE_BLOCK_DRAG,
+    DEBOUNCE_BLOCK_WHEEL,
+    DEBOUNCE_BLOCK_TYPE_COUNT
+} DebounceBlockType;
+
 /* Button state for Smart Drag state machine */
 typedef enum
 {
@@ -150,6 +162,11 @@ typedef struct
     uint64_t test_time_us;
     bool use_test_time;
 
+    /* Session-only block counts per protection type. They mirror the sum of
+       buttons[].blocks and are zeroed by debounce_reset_statistics; never
+       persisted. Indexed by DebounceBlockType. */
+    uint32_t type_blocks[DEBOUNCE_BLOCK_TYPE_COUNT];
+
     /* A recovery batch the inject queue refused. The release timer retries it
        on every tick until it is queued; UI thread only. */
     bool recoveryPending;
@@ -198,6 +215,8 @@ void debounce_apply_preset(DebounceManager *manager, const DebouncePreset *prese
 bool debounce_matches_preset(DebounceManager *manager, const DebouncePreset *preset);
 void debounce_set_monitored(DebounceManager *manager, MouseButton button, bool monitored);
 uint32_t debounce_get_total_blocks(DebounceManager *manager);
+/* Session-only count of blocked events attributed to one protection type. */
+uint32_t debounce_get_type_blocks(DebounceManager *manager, DebounceBlockType type);
 /* Injection batches the queue had to drop (full queue or a target that cannot
    receive injected input). Printed by the Debug shutdown log. */
 uint32_t debounce_get_dropped_batches(DebounceManager *manager);
