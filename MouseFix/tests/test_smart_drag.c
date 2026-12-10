@@ -127,6 +127,26 @@ static void blocking_executor(void *context, const ShellJob *job)
     WaitForSingleObject((HANDLE)context, INFINITE);
 }
 
+/* Records jobs, signals when the first one starts, and holds every job until
+   the gate opens: lets a test observe the worker mid-batch. */
+typedef struct
+{
+    FakeExecutor fake;
+    HANDLE entered;
+    HANDLE gate;
+} GatedExecutor;
+
+static void gated_executor(void *context, const ShellJob *job)
+{
+    GatedExecutor *gated = (GatedExecutor *)context;
+    if (gated->fake.count < (int)(sizeof(gated->fake.jobs) / sizeof(gated->fake.jobs[0])))
+        gated->fake.jobs[gated->fake.count] = *job;
+    gated->fake.count++;
+    if (gated->fake.count == 1)
+        SetEvent(gated->entered);
+    WaitForSingleObject(gated->gate, INFINITE);
+}
+
 static ShellJob make_shell_job(ShellJobKind kind)
 {
     ShellJob job;
@@ -2101,7 +2121,7 @@ int main(void)
 
     TEST("Shell worker runs jobs in submit order");
     {
-        ShellWorker worker;
+        ShellWorker worker = {0};
         FakeExecutor fake = {0};
         CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
 
@@ -2114,9 +2134,15 @@ int main(void)
         ShellJob open_url = make_shell_job(SHELL_JOB_OPEN_URL);
         StringCchCopyW(open_url.a, SHELL_TEXT_CAP, L"https://example.invalid/");
 
+        /* Hold the queue lock while submitting so all three jobs are queued
+           before the worker can start: this asserts submit order, not how the
+           scheduler interleaves batches. */
+        EnterCriticalSection(&worker.cs);
         CHECK(shell_worker_submit(&worker, &tooltip), "tooltip queued");
         CHECK(shell_worker_submit(&worker, &balloon), "balloon queued");
         CHECK(shell_worker_submit(&worker, &open_url), "open-url queued");
+        LeaveCriticalSection(&worker.cs);
+
         CHECK(shell_worker_stop(&worker, 2000), "worker joined");
 
         CHECK(fake.count == 3, "all three jobs ran");
@@ -2135,21 +2161,58 @@ int main(void)
 
     TEST("Shell worker drains queued jobs on stop");
     {
-        ShellWorker worker;
+        ShellWorker worker = {0};
         FakeExecutor fake = {0};
         CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
 
         ShellJob first = make_shell_job(SHELL_JOB_TRAY_REMOVE);
         ShellJob second = make_shell_job(SHELL_JOB_TRAY_REMOVE);
+        /* Both jobs are queued before stop can be observed, so the test is
+           about the drain contract, not a submit/stop scheduling race. */
+        EnterCriticalSection(&worker.cs);
         CHECK(shell_worker_submit(&worker, &first), "first remove queued");
         CHECK(shell_worker_submit(&worker, &second), "second remove queued");
+        LeaveCriticalSection(&worker.cs);
+
         CHECK(shell_worker_stop(&worker, 2000), "worker joined");
         CHECK(fake.count == 2, "both queued jobs ran before the join");
     }
 
+    TEST("Shell worker drains jobs queued before a timed-out stop");
+    {
+        GatedExecutor gated = {0};
+        gated.entered = CreateEventW(NULL, TRUE, FALSE, NULL);
+        gated.gate = CreateEventW(NULL, TRUE, FALSE, NULL);
+        CHECK(gated.entered != NULL && gated.gate != NULL, "test events");
+
+        ShellWorker worker = {0};
+        CHECK(shell_worker_init(&worker, gated_executor, &gated), "worker init");
+        ShellJob first = make_shell_job(SHELL_JOB_TRAY_ADD);
+        CHECK(shell_worker_submit(&worker, &first), "running job queued");
+        CHECK(WaitForSingleObject(gated.entered, 2000) == WAIT_OBJECT_0,
+              "executor is running the first job");
+
+        /* Queue two more while the worker is busy, then stop while it is still
+           blocked in the executor: these two jobs were queued before the stop
+           and must run before the join (regression: the loop used to break
+           after the in-flight batch and drop them). */
+        ShellJob second = make_shell_job(SHELL_JOB_TRAY_REMOVE);
+        ShellJob third = make_shell_job(SHELL_JOB_OPEN_URL);
+        StringCchCopyW(third.a, SHELL_TEXT_CAP, L"https://example.invalid/");
+        CHECK(shell_worker_submit(&worker, &second), "second job queued");
+        CHECK(shell_worker_submit(&worker, &third), "third job queued");
+        CHECK(!shell_worker_stop(&worker, 10), "stop times out while the batch runs");
+
+        SetEvent(gated.gate);
+        CHECK(shell_worker_stop(&worker, 2000), "second stop joins");
+        CHECK(gated.fake.count == 3, "jobs queued before the stop were drained");
+        CloseHandle(gated.entered);
+        CloseHandle(gated.gate);
+    }
+
     TEST("Shell worker rejects submit when the queue is full");
     {
-        ShellWorker worker;
+        ShellWorker worker = {0};
         FakeExecutor fake = {0};
         CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
 
@@ -2174,7 +2237,7 @@ int main(void)
     {
         HANDLE gate = CreateEventW(NULL, TRUE, FALSE, NULL);
         CHECK(gate != NULL, "blocking gate");
-        ShellWorker worker;
+        ShellWorker worker = {0};
         CHECK(shell_worker_init(&worker, blocking_executor, gate), "worker init");
         ShellJob job = make_shell_job(SHELL_JOB_TRAY_ADD);
         CHECK(shell_worker_submit(&worker, &job), "job queued");
@@ -2188,12 +2251,15 @@ int main(void)
         SetEvent(gate);
         CHECK(shell_worker_stop(&worker, 2000), "second stop joins");
         CHECK(!worker.started, "joined worker is not started");
+        CHECK(worker.thread == NULL, "thread handle is released");
+        CHECK(worker.event == NULL, "event handle is released");
+        CHECK(!worker.cs_ready, "critical section is released");
         CloseHandle(gate);
     }
 
     TEST("Shell worker rejects submit after stop");
     {
-        ShellWorker worker;
+        ShellWorker worker = {0};
         FakeExecutor fake = {0};
         CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
         CHECK(shell_worker_stop(&worker, 2000), "worker joined");

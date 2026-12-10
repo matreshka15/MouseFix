@@ -47,14 +47,18 @@ typedef struct
 } ShellWorker;
 
 /* Start the worker thread. The executor runs on that thread for every job;
-   the context pointer is passed through unchanged. */
+   the context pointer is passed through unchanged. The struct must be
+   zero-initialized before the first call; re-initializing a started worker is
+   rejected (stop it first). */
 bool shell_worker_init(ShellWorker *worker, ShellJobExecutor executor, void *context);
 
-/* Queue a job from the UI thread. Never blocks on the Shell; false when the
-   queue is full or the worker is not running. */
+/* Queue a job. Call from one thread only (the UI thread), the same thread that
+   calls shell_worker_stop. Never blocks on the Shell; false when the queue is
+   full or the worker is not running. */
 bool shell_worker_submit(ShellWorker *worker, const ShellJob *job);
 
-/* Run the queued jobs, then join the worker thread. On success the handles and
-   the critical section are released and true is returned. On timeout nothing
-   is released, the worker keeps winding down, and false is returned. */
+/* Drain every job queued before the stop, then join the worker thread. On
+   success the handles and the critical section are released and true is
+   returned. On timeout nothing is released, the worker keeps winding down,
+   and false is returned. */
 bool shell_worker_stop(ShellWorker *worker, DWORD timeout_ms);

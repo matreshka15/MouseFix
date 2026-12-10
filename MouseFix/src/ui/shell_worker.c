@@ -4,7 +4,12 @@
 
 /* Drain the queue in batches, run them in submit order, then check for stop.
    The batch buffer is a local so the lock is never held while the executor
-   (a Shell call) blocks. */
+   (a Shell call) blocks.
+
+   CONTRACT: shell_worker_submit must be called from one thread (the UI
+   thread) and shell_worker_stop from that same thread. Once stop is set,
+   submit rejects new jobs, so the final drain only has to cover jobs queued
+   before the stop: a non-empty queue keeps the loop alive until it is empty. */
 static DWORD WINAPI shell_worker_thread(LPVOID parameter)
 {
     ShellWorker *worker = (ShellWorker *)parameter;
@@ -13,7 +18,8 @@ static DWORD WINAPI shell_worker_thread(LPVOID parameter)
     for (;;)
     {
         int count;
-        WaitForSingleObject(worker->event, INFINITE);
+        if (WaitForSingleObject(worker->event, INFINITE) == WAIT_FAILED)
+            break;
         EnterCriticalSection(&worker->cs);
         count = worker->count;
         if (count > 0)
@@ -23,7 +29,14 @@ static DWORD WINAPI shell_worker_thread(LPVOID parameter)
         for (int i = 0; i < count; i++)
             worker->executor(worker->context, &batch[i]);
         if (worker->stop)
-            break;
+        {
+            bool drained;
+            EnterCriticalSection(&worker->cs);
+            drained = worker->count == 0;
+            LeaveCriticalSection(&worker->cs);
+            if (drained)
+                break;
+        }
     }
     return 0;
 }
@@ -31,6 +44,10 @@ static DWORD WINAPI shell_worker_thread(LPVOID parameter)
 bool shell_worker_init(ShellWorker *worker, ShellJobExecutor executor, void *context)
 {
     if (!worker || !executor)
+        return false;
+
+    /* Never memset a live critical section or thread; re-init needs a stop. */
+    if (worker->started)
         return false;
 
     memset(worker, 0, sizeof(*worker));
