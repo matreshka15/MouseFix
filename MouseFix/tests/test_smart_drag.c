@@ -12,6 +12,7 @@
 #include "../src/utils/store_license.h"
 #include "../src/utils/settings_store.h"
 #include "../src/core/input_target.h"
+#include "../src/ui/shell_worker.h"
 
 typedef struct
 {
@@ -103,6 +104,35 @@ static UINT WINAPI stub_send_capture(UINT c, LPINPUT p, int s)
 static void clear_queue(DebounceManager *manager)
 {
     manager->inject_count = 0;
+}
+
+/* Records the jobs a shell worker executor runs, in execution order. */
+typedef struct
+{
+    ShellJob jobs[16];
+    int count;
+} FakeExecutor;
+
+static void fake_executor(void *context, const ShellJob *job)
+{
+    FakeExecutor *fake = (FakeExecutor *)context;
+    if (fake->count < (int)(sizeof(fake->jobs) / sizeof(fake->jobs[0])))
+        fake->jobs[fake->count] = *job;
+    fake->count++;
+}
+
+static void blocking_executor(void *context, const ShellJob *job)
+{
+    (void)job;
+    WaitForSingleObject((HANDLE)context, INFINITE);
+}
+
+static ShellJob make_shell_job(ShellJobKind kind)
+{
+    ShellJob job;
+    memset(&job, 0, sizeof(job));
+    job.kind = kind;
+    return job;
 }
 
 #define TEST(name) \
@@ -2067,6 +2097,110 @@ int main(void)
 
         CloseHandle(g_slow_worker_done);
         g_slow_worker_done = NULL;
+    }
+
+    TEST("Shell worker runs jobs in submit order");
+    {
+        ShellWorker worker;
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+
+        ShellJob tooltip = make_shell_job(SHELL_JOB_TRAY_TOOLTIP);
+        StringCchCopyW(tooltip.a, SHELL_TEXT_CAP, L"tip");
+        ShellJob balloon = make_shell_job(SHELL_JOB_BALLOON);
+        StringCchCopyW(balloon.a, SHELL_TEXT_CAP, L"title");
+        StringCchCopyW(balloon.b, SHELL_TEXT_CAP, L"body");
+        balloon.balloon_flags = NIIF_INFO;
+        ShellJob open_url = make_shell_job(SHELL_JOB_OPEN_URL);
+        StringCchCopyW(open_url.a, SHELL_TEXT_CAP, L"https://example.invalid/");
+
+        CHECK(shell_worker_submit(&worker, &tooltip), "tooltip queued");
+        CHECK(shell_worker_submit(&worker, &balloon), "balloon queued");
+        CHECK(shell_worker_submit(&worker, &open_url), "open-url queued");
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+
+        CHECK(fake.count == 3, "all three jobs ran");
+        CHECK(fake.jobs[0].kind == SHELL_JOB_TRAY_TOOLTIP &&
+                  wcscmp(fake.jobs[0].a, L"tip") == 0,
+              "tooltip ran first");
+        CHECK(fake.jobs[1].kind == SHELL_JOB_BALLOON &&
+                  wcscmp(fake.jobs[1].a, L"title") == 0 &&
+                  wcscmp(fake.jobs[1].b, L"body") == 0,
+              "balloon ran second");
+        CHECK(fake.jobs[1].balloon_flags == NIIF_INFO, "balloon flags survived");
+        CHECK(fake.jobs[2].kind == SHELL_JOB_OPEN_URL &&
+                  wcscmp(fake.jobs[2].a, L"https://example.invalid/") == 0,
+              "open-url ran third");
+    }
+
+    TEST("Shell worker drains queued jobs on stop");
+    {
+        ShellWorker worker;
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+
+        ShellJob first = make_shell_job(SHELL_JOB_TRAY_REMOVE);
+        ShellJob second = make_shell_job(SHELL_JOB_TRAY_REMOVE);
+        CHECK(shell_worker_submit(&worker, &first), "first remove queued");
+        CHECK(shell_worker_submit(&worker, &second), "second remove queued");
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+        CHECK(fake.count == 2, "both queued jobs ran before the join");
+    }
+
+    TEST("Shell worker rejects submit when the queue is full");
+    {
+        ShellWorker worker;
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+
+        /* Hold the queue lock on this thread so the worker cannot drain while
+           the queue fills; otherwise the overflow is a scheduling race. This
+           is the same state as a worker stalled inside a slow executor. */
+        EnterCriticalSection(&worker.cs);
+        ShellJob job = make_shell_job(SHELL_JOB_OPEN_URL);
+        StringCchCopyW(job.a, SHELL_TEXT_CAP, L"https://example.invalid/");
+        int accepted = 0;
+        for (int i = 0; i < SHELL_WORKER_QUEUE_CAP; i++)
+            accepted += shell_worker_submit(&worker, &job) ? 1 : 0;
+        CHECK(accepted == SHELL_WORKER_QUEUE_CAP, "a full queue accepts CAP jobs");
+        CHECK(!shell_worker_submit(&worker, &job), "overflow rejected");
+        LeaveCriticalSection(&worker.cs);
+
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+        CHECK(fake.count == SHELL_WORKER_QUEUE_CAP, "every queued job ran");
+    }
+
+    TEST("Shell worker stop timeout keeps resources");
+    {
+        HANDLE gate = CreateEventW(NULL, TRUE, FALSE, NULL);
+        CHECK(gate != NULL, "blocking gate");
+        ShellWorker worker;
+        CHECK(shell_worker_init(&worker, blocking_executor, gate), "worker init");
+        ShellJob job = make_shell_job(SHELL_JOB_TRAY_ADD);
+        CHECK(shell_worker_submit(&worker, &job), "job queued");
+
+        CHECK(!shell_worker_stop(&worker, 10), "stop times out while executor blocks");
+        CHECK(worker.started, "timed-out worker is still started");
+        CHECK(worker.thread != NULL, "thread handle is kept");
+        CHECK(worker.event != NULL, "event handle is kept");
+        CHECK(worker.cs_ready, "critical section is kept");
+
+        SetEvent(gate);
+        CHECK(shell_worker_stop(&worker, 2000), "second stop joins");
+        CHECK(!worker.started, "joined worker is not started");
+        CloseHandle(gate);
+    }
+
+    TEST("Shell worker rejects submit after stop");
+    {
+        ShellWorker worker;
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+
+        ShellJob job = make_shell_job(SHELL_JOB_TRAY_ADD);
+        CHECK(!shell_worker_submit(&worker, &job), "no submit after stop");
+        CHECK(fake.count == 0, "rejected job never ran");
     }
 
     TEST("Integrity levels only allow equal or lower targets");
