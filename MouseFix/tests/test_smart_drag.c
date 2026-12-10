@@ -642,6 +642,26 @@ int main(void)
         CHECK(!debounce_has_pending_releases(&m), "has_pending false after cleanup");
     }
 
+    /* A worker that exits between main's stop timeout and the cleanup's
+       second stop can still have held buttons: cleanup must flush them before
+       it frees the event/locks the flush path uses. */
+    TEST("Cleanup flushes held buttons after a late worker exit");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "cleanup flush init");
+        clear_queue(&m);
+        m.send_input = stub_send_capture;               /* never touch real input */
+        captured_count = 0;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
+
+        HANDLE gate = CreateEventW(NULL, TRUE, TRUE, NULL);  /* worker just exited */
+        m.inject_thread = gate;                              /* fake thread handle */
+        debounce_cleanup(&m);
+
+        CHECK(captured_count == MOUSE_BUTTON_COUNT - 1, "one UP per button is sent");
+        CHECK(m.inject_thread == NULL, "the stopped worker handle is closed");
+    }
+
     /* The review prompt is deferred while any button is mid-gesture, so a
        dragged selection or a held release is never interrupted. */
     TEST("Any-button activity tells the review gate the user is busy");

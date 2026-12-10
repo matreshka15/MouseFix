@@ -629,6 +629,7 @@ void debounce_cleanup(DebounceManager *manager)
     if (!manager)
         return;
 
+    HANDLE thread = manager->inject_thread;
     bool thread_stopped = debounce_stop(manager, 0);
 
     /* If the worker did not stop, it may still be inside SendInput and will
@@ -636,6 +637,14 @@ void debounce_cleanup(DebounceManager *manager)
        resource alive; the process exit will reclaim them. */
     if (!thread_stopped)
         return;
+
+    /* A worker that exited after main's stop timed out may still have had
+       held buttons. The hook is already uninstalled whenever this path
+       matters, so a direct flush is safe before the event and locks below
+       are freed; the normal shutdown path already flushed, and its second
+       stop returns before this branch because inject_thread is NULL. */
+    if (thread)
+        debounce_flush_all_ups(manager);
 
     /* Teardown: nothing runs the release timer any more, so a deferred
        recovery retry can never happen. */
