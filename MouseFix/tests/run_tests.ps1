@@ -37,11 +37,11 @@ $ErrorActionPreference = "Stop"
 # --- count derivation (re-locked by Task 12) -----------------------------------
 # $ExpectedTests = 108 TEST() groups.
 # $ExpectedChecks = 582 restricted-account checks + 24 registry-fixture checks.
-#   Each of the six registry fixtures contributes 3 CHECKs plus one
-#   REGISTRY_FIXTURE_OK CHECK = 4 x 6 = 24 checks, which cannot run when the
-#   sandbox denies HKCU writes. The restricted form is therefore 606 - 24 = 582
-#   checks with exactly 6 SKIP: lines; a full-account run is 606 checks,
-#   skips = 0.
+#   The 5 registry TEST() groups contribute 18 fixture-body CHECKs in total,
+#   and the 6 skipped SKIP: lines each add one REGISTRY_FIXTURE_OK CHECK, so
+#   the fixtures cost 18 + 6 = 24 checks that cannot run when the sandbox
+#   denies HKCU writes. The restricted form is therefore 606 - 24 = 582 checks
+#   with exactly 6 SKIP: lines; a full-account run is 606 checks, skips = 0.
 $RegistryFixtureChecks = 24
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -155,9 +155,17 @@ if ($skips -eq 0) {
     }
 }
 elseif ($skips -eq $ExpectedSkips) {
-    $restrictedExpected = $ExpectedChecks - $RegistryFixtureChecks
-    if ($checks -ne $restrictedExpected) {
-        $failureReasons.Add("restricted-account checks=$checks, expected $restrictedExpected (= $ExpectedChecks - $RegistryFixtureChecks) (skips=$skips)") | Out-Null
+    # A negative-gate value at or below the fixture cost cannot describe the
+    # restricted form (582 = ExpectedChecks - 24): report the requested value
+    # as-is instead of a meaningless negative expectation.
+    if ($ExpectedChecks -le $RegistryFixtureChecks) {
+        $failureReasons.Add("restricted-account checks=$checks, expected $ExpectedChecks (skips=${skips}: restricted form not applicable)") | Out-Null
+    }
+    else {
+        $restrictedExpected = $ExpectedChecks - $RegistryFixtureChecks
+        if ($checks -ne $restrictedExpected) {
+            $failureReasons.Add("restricted-account checks=$checks, expected $restrictedExpected (= $ExpectedChecks - $RegistryFixtureChecks) (skips=$skips)") | Out-Null
+        }
     }
 }
 else {

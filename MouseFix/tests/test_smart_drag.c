@@ -644,6 +644,8 @@ int main(void)
     {
         DebounceManager m;
         debounce_init(&m);
+        m.send_input = stub_send_capture;               /* never touch real input */
+        captured_count = 0;
         debounce_cleanup(&m);
         debounce_flush_all_ups(&m);
         CHECK(!debounce_has_pending_releases(&m), "has_pending false after cleanup");

@@ -6,7 +6,7 @@ MouseFix ships through the Microsoft Store. This file records what changed in th
 
 - The tray icon and shell calls now run on a background worker. The thread that installs the global mouse hook no longer makes Shell calls, so a slow Explorer or a hung Store query cannot freeze input; initialization installs the hook last, and the "never block the hook thread" rule is written down next to the hook.
 - Once the trial has ended, the tray menu greys out the filtering controls and says filtering is paused, and the tooltip agrees; a threshold can no longer look changeable while nothing filters.
-- Starting a second instance now reports a failed hand-off (an elevated instance, or a process that cannot exit in time) instead of closing silently.
+- Starting a second instance retries a copy that is still shutting down instead of reporting it as running, and still reports a failed hand-off (an elevated instance, or a process that cannot exit in time) instead of closing silently.
 - After an unlock or resume from sleep, a recovery release that hits a full injection queue is retried instead of dropped, so the first real click is not swallowed.
 - A press that arrives after a queued drag release is replayed instead of being swallowed.
 - A reversed wheel notch is blocked once per reversal instead of eating the whole notch.
@@ -22,7 +22,7 @@ MouseFix ships through the Microsoft Store. This file records what changed in th
 
 - 托盘图标和 Shell 调用移到后台 worker 线程。安装全局鼠标钩子的线程不再调用 Shell 接口，资源管理器变慢或商店查询卡死都不会冻结输入；初始化把装钩子放到最后，并把「钩子线程不得阻塞」这条不变量写在钩子模块旁。
 - 试用结束后，托盘菜单把过滤相关项置灰、标明过滤已暂停，tooltip 与之一致；不会再出现「阈值看起来能改，但其实没有过滤」。
-- 启动第二个实例时，交接失败（已有提权实例，或旧进程来不及退出）会明确提示，不再静默退出。
+- 启动第二个实例时，旧实例还在退出就重试交接，不再当成「正在运行」；交接失败（已有提权实例，或旧进程来不及退出）仍然明确提示，不再静默退出。
 - 解锁或从休眠恢复后，补发松开时遇到注入队列满会重试而不是丢弃，恢复后的第一次真实点击不会被吞掉。
 - 拖拽松开已排队后又到来的按下会被重放，不再被吞掉。
 - 滚轮反向只拦截一次，不会把整格都吃掉。

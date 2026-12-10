@@ -443,7 +443,8 @@ static void RequestTrayRemove(void)
 {
 	ShellJob job = {0};
 	job.kind = SHELL_JOB_TRAY_REMOVE;
-	shell_worker_submit(&g_app.shell_worker, &job);
+	if (!shell_worker_submit(&g_app.shell_worker, &job))
+		OutputDebugStringW(L"MouseFix: tray remove submit failed\n");
 }
 
 // The tray copy follows the license state: an expired trial says so and
@@ -1745,6 +1746,18 @@ static InstanceResult ActivateExistingInstance(void)
 				}
 				continue; // transient: keep retrying the hand-off
 			}
+			/* The post can also succeed into a window that is not pumping:
+			   during a slow shutdown the old copy's thread is blocked inside
+			   WM_DESTROY (license wait, injector stop, shell worker join), so
+			   the queued WM_MOUSEFIX_SHOW is thrown away and the new launch
+			   would exit as if the hand-off worked. Probe with a short
+			   synchronous message; a window that does not answer in time is
+			   exiting or hung, so keep retrying and end with the
+			   LOC_ALREADY_EXITING box on exhaustion. */
+			DWORD_PTR probe = 0;
+			if (!SendMessageTimeoutW(existing, WM_NULL, 0, 0,
+									 SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, &probe))
+				continue; // still shutting down: keep retrying the hand-off
 			return INSTANCE_ACTIVATED;
 		}
 

@@ -23,7 +23,6 @@ typedef enum
 typedef struct
 {
     ShellJobKind kind;
-    UINT nim_message;
     DWORD balloon_flags;
     int tag;
     wchar_t a[SHELL_TEXT_CAP];
