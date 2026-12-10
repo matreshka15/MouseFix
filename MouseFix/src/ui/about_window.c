@@ -6,7 +6,6 @@
 #include "../utils/localization.h"
 
 #include <commctrl.h>
-#include <strsafe.h>
 
 #pragma comment(lib, "comctl32.lib")
 
@@ -223,9 +222,9 @@ static void about_move_control(HWND control, const RECT *rect)
 }
 
 /* Resize the window to the layout's client size (keeping its position) and
-   place every child. Also clamps the copyright STATIC to its measured text
-   width: the Spec §4.1 rect spans the whole client width, so a full-width
-   STATIC would otherwise sit under the button row. */
+   place every child. The copyright sits on its own row below the buttons, and
+   the measured-width clamp keeps the wide Spec §4.1 rect from spanning the
+   whole client row (only the label's pixels invalidate on repaint). */
 static void about_layout_controls(AboutWindowState *state, HWND hwnd)
 {
 	int scale = about_scale(state);

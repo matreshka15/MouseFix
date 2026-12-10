@@ -875,6 +875,16 @@ int main(void)
         CHECK(ui_format_count(buf, ARRAYSIZE(buf), 1234567, L"en-US") && wcscmp(buf, L"1,234,567") == 0, "1234567");
         CHECK(ui_format_count(buf, ARRAYSIZE(buf), 1234, LOCALE_NAME_INVARIANT) && wcscmp(buf, L"1,234") == 0,
               "invariant groups the same way");
+        /* Non-comma grouping locale: de-DE is NLS-available on this host and
+           groups with dots, so this proves the separators come from the locale
+           data instead of a hard-coded comma. */
+        CHECK(ui_format_count(buf, ARRAYSIZE(buf), 1234567, L"de-DE") &&
+              wcscmp(buf, L"1.234.567") == 0,
+              "de-DE groups 1234567 as 1.234.567");
+        CHECK(wcscmp(buf, L"1,234,567") != 0, "de-DE output is not the en-US comma form");
+        CHECK(ui_format_percent(buf, ARRAYSIZE(buf), 65, L"de-DE") &&
+              wcscmp(buf, L"65%") == 0,
+              "de-DE percent keeps the symbol after the dot-grouped number");
         CHECK(!ui_format_count(buf, 4, 1234, L"en-US"), "too small buffer fails");
         CHECK(buf[0] == L'\0', "a failed count leaves an empty string");
 
@@ -2476,8 +2486,8 @@ int main(void)
         int widths96[3] = {112, 88, 84};
         AboutLayout a = ui_make_about_layout(96, false, widths96, 3);
         CHECK(a.window.left == 0 && a.window.top == 0 &&
-              a.window.right == 460 && a.window.bottom == 188,
-              "about client size is 460x188");
+              a.window.right == 460 && a.window.bottom == 208,
+              "about client size is 460x208");
         CHECK(a.icon.left == 24 && a.icon.top == 19 &&
               a.icon.right == 56 && a.icon.bottom == 51,
               "icon is 32x32 at (24,19)");
@@ -2493,14 +2503,14 @@ int main(void)
               a.buttons[1].right - a.buttons[1].left == 88 &&
               a.buttons[0].right - a.buttons[0].left == 112,
               "each button uses its measured width");
-        CHECK(a.buttons[0].top == 188 - 52 && a.buttons[0].bottom - a.buttons[0].top == 28,
+        CHECK(a.buttons[0].top == a.window.bottom - 52 && a.buttons[0].bottom - a.buttons[0].top == 28,
               "buttons are 28px tall and sit at H-52");
-        CHECK(a.footer_separator.top == a.window.bottom - 64 &&
+        CHECK(a.footer_separator.top == a.window.bottom - 84 &&
               a.footer_separator.bottom == a.footer_separator.top + 1 &&
               a.footer_separator.left == 1 && a.footer_separator.right == 459,
-              "1px separator spans the client width at H-64");
-        CHECK(a.copyright.left == 24 && a.copyright.top == 188 - 40,
-              "copyright sits at (24, H-40)");
+              "1px separator spans the client width at H-84");
+        CHECK(a.copyright.left == 24 && a.copyright.top == a.window.bottom - 20,
+              "copyright sits at (24, H-20)");
         bool about_buttons_inside = true;
         for (int i = 0; i < 3; i++)
         {
@@ -2515,31 +2525,76 @@ int main(void)
     {
         int widths96[3] = {112, 88, 84};
         AboutLayout trial = ui_make_about_layout(96, true, widths96, 3);
-        CHECK(trial.window.right == 460 && trial.window.bottom == 214,
-              "trial client size is 460x214");
+        CHECK(trial.window.right == 460 && trial.window.bottom == 234,
+              "trial client size is 460x234");
         CHECK(trial.trial.left == 24 && trial.trial.top == 70,
               "trial line sits at (24,70)");
-        CHECK(trial.footer_separator.top == 214 - 64 && trial.buttons[0].top == 214 - 52,
+        CHECK(trial.footer_separator.top == 234 - 84 && trial.buttons[0].top == 234 - 52,
               "footer and buttons follow the taller client area");
 
         int widths120[3] = {MulDiv(112, 120, 96), MulDiv(88, 120, 96), MulDiv(84, 120, 96)};
         AboutLayout a = ui_make_about_layout(120, false, widths120, 3);
         CHECK(a.window.right == MulDiv(460, 120, 96) &&
-              a.window.bottom == MulDiv(188, 120, 96),
+              a.window.bottom == MulDiv(208, 120, 96),
               "about client size scales by 1.25");
         CHECK(a.icon.left == MulDiv(24, 120, 96) &&
               a.icon.bottom == MulDiv(51, 120, 96),
               "icon rect scales by 1.25");
         CHECK(a.buttons[2].right == a.window.right - MulDiv(24, 120, 96),
               "buttons stay 24 scaled px from the right edge");
-        CHECK(a.footer_separator.top == a.window.bottom - MulDiv(64, 120, 96),
-              "separator stays 64 scaled px above the bottom");
+        CHECK(a.footer_separator.top == a.window.bottom - MulDiv(84, 120, 96),
+              "separator stays 84 scaled px above the bottom");
         CHECK(ui_make_about_layout(0, false, widths96, 3).window.right == 460,
               "dpi 0 defaults to the 96 DPI reference");
         AboutLayout missing = ui_make_about_layout(96, false, NULL, 3);
         CHECK(IsRectEmpty(&missing.buttons[0]) && IsRectEmpty(&missing.buttons[1]) &&
               IsRectEmpty(&missing.buttons[2]),
               "missing widths leave every about button rect empty");
+    }
+
+    /* Review finding C1: the copyright used to share the H-52..H-24 button
+       band, so English button widths (wide system fonts) overlapped it. The
+       copyright now owns the bottom row below the buttons and no measured
+       width can collide with it. */
+    TEST("About layout keeps the copyright below the button row");
+    {
+        int widths_en[3] = {119, 108, 87};
+
+        for (int t = 0; t < 2; t++)
+        {
+            bool trial = t == 1;
+            AboutLayout a = ui_make_about_layout(96, trial, widths_en, 3);
+            char msg[128];
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: copyright starts at least 4px below the buttons",
+                     trial ? "trial" : "normal");
+            CHECK(a.copyright.top >= a.buttons[0].bottom + 4, msg);
+
+            bool inside = true;
+            const RECT *rects[] = {&a.icon, &a.name, &a.version, &a.trial,
+                                   &a.footer_separator, &a.copyright,
+                                   &a.buttons[0], &a.buttons[1], &a.buttons[2]};
+            for (int i = 0; i < (int)ARRAYSIZE(rects); i++)
+            {
+                if (rects[i]->left < 0 || rects[i]->right > a.window.right ||
+                    rects[i]->top < 0 || rects[i]->bottom > a.window.bottom)
+                    inside = false;
+            }
+            snprintf(msg, ARRAYSIZE(msg), "%s: every about rect stays inside the client",
+                     trial ? "trial" : "normal");
+            CHECK(inside, msg);
+        }
+
+        int widths_zh[3] = {112, 88, 84};
+        AboutLayout zh = ui_make_about_layout(96, false, widths_zh, 3);
+        CHECK(zh.copyright.top >= zh.buttons[0].bottom + 4,
+              "the narrower ZH widths also keep the copyright on its own row");
+
+        int widths144[3] = {MulDiv(119, 144, 96), MulDiv(108, 144, 96), MulDiv(87, 144, 96)};
+        AboutLayout big = ui_make_about_layout(144, false, widths144, 3);
+        CHECK(big.copyright.top >= big.buttons[0].bottom + MulDiv(4, 144, 96) &&
+              big.copyright.bottom <= big.window.bottom,
+              "the own-row layout and its 4px gap scale with DPI");
     }
 
     TEST("Stats layout uses the 96 DPI spec values");
@@ -2552,6 +2607,8 @@ int main(void)
               "session label sits at (24,20)");
         CHECK(s.session_value.left == 24 && s.session_value.top == 34,
               "session value sits at (24,34)");
+        CHECK(s.session_value.bottom - s.session_value.top == 30,
+              "session value is 30px tall so the 24px font's comma descender is not clipped");
         CHECK(s.cumulative.left == 24 && s.cumulative.top == 70,
               "cumulative line sits at (24,70)");
         CHECK(s.bar.left == 24 && s.bar.right == 470 - 24 &&

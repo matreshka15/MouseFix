@@ -8,8 +8,8 @@
    roles, the window background brush, DWM rounded corners, centering on the
    monitor under the cursor, the InputBox-style local modal loop and the
    clipboard. Text in those windows still comes from standard STATIC controls;
-   ui_theme_apply_text only sets colors for owner-drawn bar/separator/context
-   painting (Spec §9). */
+   ui_theme_apply_text sets the text color and transparent background for
+   those STATICs in both windows' WM_CTLCOLORSTATIC handlers (Spec §8/§9). */
 
 /* Text colors from Spec §8: primary COLOR_WINDOWTEXT, secondary #5F5F5F,
    tertiary #787878. */

@@ -1701,7 +1701,8 @@ static void ShowStatsWindow(void)
 
 	CaptureStatsSnapshot(&snapshot);
 	g_app.modal_depth++;
-	stats_window_show(g_app.hWnd, &snapshot, ResetStatistics, NULL);
+	if (!stats_window_show(g_app.hWnd, &snapshot, ResetStatistics, NULL))
+		LOG_ERROR(&g_app.logger, "Failed to open the statistics window");
 	g_app.modal_depth--;
 }
 

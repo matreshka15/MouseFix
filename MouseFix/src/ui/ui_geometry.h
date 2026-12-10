@@ -64,6 +64,11 @@ static inline InputBoxLayout ui_make_input_box_layout(UINT dpi)
    leftmost and buttons[button_count-1] the rightmost. The spec lists the
    three buttons right-to-left as store, issues, copy, i.e. buttons[2] is
    store (rightmost), buttons[1] is issues and buttons[0] is copy.
+
+   The copyright owns the bottom row below the button row (buttons end at
+   H-24, copyright starts at H-20), so no button width can ever overlap it.
+   The footer separator keeps the pre-footer-growth position H-84, which is
+   the same 124/150px it had when the client was 188/214px tall.
    button_widths[i] is the already-measured pixel width of buttons[i] (text
    width + 28, min 75, measured at the current DPI), so it is not scaled here.
    A NULL button_widths or a non-positive button_count leaves every button
@@ -74,7 +79,7 @@ typedef struct
     RECT window;            /* client size; right/bottom are width/height */
     RECT icon, name, version, trial;
     RECT footer_separator, copyright;
-    RECT buttons[3];        /* right-to-left order: store, issues, copy */
+    RECT buttons[3];        /* left-to-right order: copy, issues, store */
 } AboutLayout;
 
 static inline AboutLayout ui_make_about_layout(UINT dpi, bool trial, const int *button_widths, int button_count)
@@ -92,7 +97,7 @@ static inline AboutLayout ui_make_about_layout(UINT dpi, bool trial, const int *
     scale = (int)dpi;
 
     width = MulDiv(460, scale, 96);
-    height = MulDiv(trial ? 214 : 188, scale, 96);
+    height = MulDiv(trial ? 234 : 208, scale, 96);
     margin = MulDiv(24, scale, 96);
     gap = MulDiv(8, scale, 96);
     button_top = height - MulDiv(52, scale, 96);
@@ -114,10 +119,10 @@ static inline AboutLayout ui_make_about_layout(UINT dpi, bool trial, const int *
     {
         SetRectEmpty(&layout.trial);
     }
-    SetRect(&layout.footer_separator, MulDiv(1, scale, 96), height - MulDiv(64, scale, 96),
-            width - MulDiv(1, scale, 96), height - MulDiv(64, scale, 96) + MulDiv(1, scale, 96));
-    SetRect(&layout.copyright, MulDiv(24, scale, 96), height - MulDiv(40, scale, 96),
-            width - margin, height - MulDiv(40, scale, 96) + MulDiv(15, scale, 96));
+    SetRect(&layout.footer_separator, MulDiv(1, scale, 96), height - MulDiv(84, scale, 96),
+            width - MulDiv(1, scale, 96), height - MulDiv(84, scale, 96) + MulDiv(1, scale, 96));
+    SetRect(&layout.copyright, MulDiv(24, scale, 96), height - MulDiv(20, scale, 96),
+            width - margin, height - MulDiv(20, scale, 96) + MulDiv(15, scale, 96));
 
     /* Buttons are placed from the right edge leftwards: buttons[count-1] is
        the rightmost one. A NULL widths array or a non-positive count leaves
@@ -206,8 +211,9 @@ static inline StatsLayout ui_make_stats_layout(UINT dpi, bool empty, int key_lin
     /* Summary block: always present, compact in the empty state. */
     SetRect(&layout.session_label, left_edge, MulDiv(20, scale, 96),
             right_edge, MulDiv(20, scale, 96) + MulDiv(15, scale, 96));
+    /* 30px tall so the comma descender of the 24px font is not clipped. */
     SetRect(&layout.session_value, left_edge, MulDiv(34, scale, 96),
-            right_edge, MulDiv(34, scale, 96) + MulDiv(28, scale, 96));
+            right_edge, MulDiv(34, scale, 96) + MulDiv(30, scale, 96));
     SetRect(&layout.cumulative, left_edge, MulDiv(empty ? 68 : 70, scale, 96),
             right_edge, MulDiv(empty ? 68 : 70, scale, 96) + MulDiv(15, scale, 96));
 

@@ -184,8 +184,24 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 	bool is_enabled = debounce_is_any_monitored(debounce);
 	wchar_t cumulative_text[STATISTICS_BUFFER_SIZE];
 	wchar_t stats_text[STATISTICS_BUFFER_SIZE];
-	ui_format_count(cumulative_text, ARRAYSIZE(cumulative_text), cumulative_blocks, NULL);
-	StringCchPrintfW(stats_text, ARRAYSIZE(stats_text), loc_str(LOC_STATS_MENU_FMT), cumulative_text);
+	bool stats_label_ok =
+		ui_format_count(cumulative_text, ARRAYSIZE(cumulative_text), cumulative_blocks, NULL);
+	stats_label_ok = stats_label_ok &&
+		SUCCEEDED(StringCchPrintfW(stats_text, ARRAYSIZE(stats_text), loc_str(LOC_STATS_MENU_FMT),
+								   cumulative_text));
+	if (!stats_label_ok)
+	{
+		/* Bad locale data must not blank the row: retry the localized format with
+		   the ungrouped raw count, and if even that cannot fit, show the raw digits. */
+		if (FAILED(StringCchPrintfW(cumulative_text, ARRAYSIZE(cumulative_text), L"%llu",
+									(unsigned long long)cumulative_blocks)) ||
+			FAILED(StringCchPrintfW(stats_text, ARRAYSIZE(stats_text), loc_str(LOC_STATS_MENU_FMT),
+									cumulative_text)))
+		{
+			StringCchPrintfW(stats_text, ARRAYSIZE(stats_text), L"%llu",
+							 (unsigned long long)cumulative_blocks);
+		}
+	}
 	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING,
 			   IDM_OPEN_STATS, stats_text);
 

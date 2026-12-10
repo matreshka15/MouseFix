@@ -12,7 +12,7 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"Side 1 (%dms)",
     L"Side 2 (%dms)",
     L"Wheel (%dms)",
-    L"Custom...",
+    L"Custom…",
     L"Disable All",
     L"Enable All",
     L"Smart Drag Protection",

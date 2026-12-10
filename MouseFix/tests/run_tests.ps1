@@ -22,27 +22,27 @@
     Number of SKIP: lines expected on a restricted-account run.
 
 .NOTES
-    1.0.15 Task 9 re-locked the counts after the 1.0.15 test additions; the
-    remaining release tasks use these final numbers. The defaults are a
-    full-account baseline, never a snapshot of the currently running (possibly
-    restricted) account.
+    1.0.15 Task 9 locked the counts after the 1.0.15 test additions; the
+    final-review fix wave re-locked them after adding the About own-row and
+    de-DE formatting checks. The defaults are a full-account baseline, never a
+    snapshot of the currently running (possibly restricted) account.
 #>
 param(
-    [int]$ExpectedTests = 126,
-    [int]$ExpectedChecks = 825,
+    [int]$ExpectedTests = 127,
+    [int]$ExpectedChecks = 835,
     [int]$ExpectedSkips = 6
 )
 
 $ErrorActionPreference = "Stop"
 
-# --- count derivation (re-locked by 1.0.15 Task 9) -----------------------------
-# $ExpectedTests = 126 TEST() groups.
-# $ExpectedChecks = 801 restricted-account checks + 24 registry-fixture checks.
+# --- count derivation (re-locked by the 1.0.15 final-review fix wave) ----------
+# $ExpectedTests = 127 TEST() groups.
+# $ExpectedChecks = 811 restricted-account checks + 24 registry-fixture checks.
 #   The 5 registry TEST() groups contribute 18 fixture-body CHECKs in total,
 #   and the 6 skipped SKIP: lines each add one REGISTRY_FIXTURE_OK CHECK, so
 #   the fixtures cost 18 + 6 = 24 checks that cannot run when the sandbox
-#   denies HKCU writes. The restricted form is therefore 825 - 24 = 801 checks
-#   with exactly 6 SKIP: lines; a full-account run is 825 checks, skips = 0.
+#   denies HKCU writes. The restricted form is therefore 835 - 24 = 811 checks
+#   with exactly 6 SKIP: lines; a full-account run is 835 checks, skips = 0.
 $RegistryFixtureChecks = 24
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

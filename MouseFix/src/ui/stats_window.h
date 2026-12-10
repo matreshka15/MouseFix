@@ -10,9 +10,9 @@
 /* The compact native interception-statistics window from Spec §5 (1.0.15).
    All of its text lives in standard STATIC/BUTTON controls so screen readers
    can read it; only the composition bar and the 1px separators are painted
-   directly (Spec §9). The window owns no state: the caller captures a
-   immutable snapshot, and the optional reset callback returns a fresh one
-   that the window renders in place without closing. */
+   directly (Spec §9). The window copies the snapshot it is given, so the
+   caller does not need to keep it alive; the optional reset callback returns
+   a fresh snapshot that the window renders in place without closing. */
 
 typedef struct
 {
@@ -35,8 +35,8 @@ typedef struct
 typedef bool (*StatsResetFn)(void *ctx, StatsSnapshot *next);
 
 /* Show the window modally (local message loop, WM_QUIT re-posted to the outer
-   loop). The title-bar close button and Esc both close it. The caller keeps
-   snapshot alive for the duration of the call. on_reset/ctx may be NULL: the
-   reset button is then hidden. owner is the main MouseFix window. Returns true
-   when the window ran. */
+   loop). The title-bar close button and Esc both close it. The snapshot is
+   copied before the call returns, so it does not need to outlive the call.
+   on_reset/ctx may be NULL: the reset button is then hidden. owner is the main
+   MouseFix window. Returns true when the window ran. */
 bool stats_window_show(HWND owner, const StatsSnapshot *snapshot, StatsResetFn on_reset, void *ctx);

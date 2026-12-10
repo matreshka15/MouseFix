@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <strsafe.h>
 
+#include "../core/debouncer.h"
 #include "../utils/localization.h"
 
 /* The one list separator the UI uses (Spec §11.6). */
@@ -16,6 +17,16 @@
 #define UI_SHARE_MAX 8
 /* Enough for 20 digits of uint64 plus the terminator, with room to spare. */
 #define UI_NUMBER_CAP 32
+
+/* UiDiagnostics.type_counts is a fixed [3] array and the diagnostics text
+   prints exactly those three DebounceBlockType classes. A typedef-sized char
+   array makes any drift a compile-time error without requiring C11
+   _Static_assert (localization.c uses the same MSVC-compatible trick). */
+typedef char ui_diag_type_counts_match_debouncer[
+    (sizeof(((const UiDiagnostics *)0)->type_counts) / sizeof(uint32_t) ==
+     (size_t)DEBOUNCE_BLOCK_TYPE_COUNT)
+        ? 1
+        : -1];
 
 static bool fail_with_empty(wchar_t *out, size_t cap)
 {
