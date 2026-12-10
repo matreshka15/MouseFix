@@ -254,12 +254,13 @@ bool ui_format_button_source(wchar_t *out, size_t cap, const uint32_t counts[MOU
     return true;
 }
 
-bool ui_format_version_line(wchar_t *out, size_t cap, const wchar_t *version, const wchar_t *channel)
+bool ui_format_version_line(wchar_t *out, size_t cap, const wchar_t *format, const wchar_t *version,
+                            const wchar_t *channel)
 {
-    if (!out || cap == 0 || !version || !channel)
+    if (!out || cap == 0 || !format || !version || !channel)
         return fail_with_empty(out, cap);
 
-    if (FAILED(StringCchPrintfW(out, cap, L"%s" UI_SEPARATOR L"%s", version, channel)))
+    if (FAILED(StringCchPrintfW(out, cap, format, version, channel)))
         return fail_with_empty(out, cap);
     return true;
 }
@@ -338,7 +339,7 @@ bool ui_format_diagnostics(wchar_t *out, size_t cap, const UiDiagnostics *diag)
     }
     else
     {
-        if (!diag_append(out, cap, L"By button:" UI_DIAG_EOL))
+        if (!diag_append(out, cap, L"By button: none" UI_DIAG_EOL))
             goto fail;
     }
     if (!diag_append(out, cap, L"License: %s", license))

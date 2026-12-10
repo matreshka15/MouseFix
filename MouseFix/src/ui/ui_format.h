@@ -16,14 +16,14 @@
 typedef struct
 {
     const wchar_t *version;          /* "1.0.15" */
-    const wchar_t *channel;          /* loc_str(LOC_ABOUT_CHANNEL_STORE) etc. */
+    const wchar_t *channel;          /* fixed English: "Microsoft Store" / "Portable" */
     const wchar_t *arch;             /* "x64" / "ARM64" / "x86" */
     const wchar_t *windows_version;  /* "10.0.22631" */
     const wchar_t *preset;           /* "Default (50ms)" etc. (fixed English) */
     const wchar_t *license;          /* "Full" / "Trial (7 days left)" / "Expired" / "Unknown" */
     bool filtering_enabled;
+    uint64_t cumulative_total;
     uint32_t session_total;
-    uint32_t cumulative_total;
     uint32_t type_counts[3];         /* bounce, drag, wheel (DebounceBlockType order) */
     uint32_t button_counts[MOUSE_BUTTON_COUNT];
 } UiDiagnostics;
@@ -40,7 +40,10 @@ bool ui_format_percent(wchar_t *out, size_t cap, uint32_t percent, const wchar_t
 
 /* Split 100 percentage points across parts by largest remainder: floor first,
    then hand out the leftover points by descending remainder and ascending
-   index. A zero total yields all zeros; a non-zero total always sums to 100. */
+   index. A non-zero total always sums to 100. The supported count is 1..8
+   (the statistics window passes 3); an out-of-range count, a NULL parts array
+   or a zero total leaves every output zero. A NULL out_percent or a
+   non-positive count writes nothing. */
 void ui_compute_shares(const uint32_t *parts, int count, uint32_t *out_percent);
 
 /* "Left 800 · Wheel 386 · ...": non-zero counts only, descending count then
@@ -49,10 +52,12 @@ void ui_compute_shares(const uint32_t *parts, int count, uint32_t *out_percent);
 bool ui_format_button_source(wchar_t *out, size_t cap, const uint32_t counts[MOUSE_BUTTON_COUNT],
                              const wchar_t *locale_name);
 
-/* Caller-localized version line: "<version> · <channel>". The localized
-   "Version"/"版本" label is applied by the caller, so this module stays free
-   of UI sentences. */
-bool ui_format_version_line(wchar_t *out, size_t cap, const wchar_t *version, const wchar_t *channel);
+/* Format the About version line through the caller-localized format string
+   (LOC_ABOUT_VERSION_FMT, e.g. "版本 %s · %s" / "Version %s · %s"), which has
+   exactly two %s slots: version then channel. This module adds no prefix or
+   separator of its own. */
+bool ui_format_version_line(wchar_t *out, size_t cap, const wchar_t *format, const wchar_t *version,
+                            const wchar_t *channel);
 
 /* Fixed-English support text, one line per detail, CRLF line endings, numbers
    grouped invariantly. This is the one place UI-localized wording is

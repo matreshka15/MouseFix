@@ -846,19 +846,16 @@ int main(void)
         loc_set_language(-1);
     }
 
-    TEST("ui_format_version_line joins the caller-localized pieces");
+    TEST("ui_format_version_line formats through the caller-localized format");
     {
         wchar_t buf[64];
-        loc_set_language(0);
-        CHECK(ui_format_version_line(buf, ARRAYSIZE(buf), L"1.0.15", L"Microsoft Store") &&
-              wcscmp(buf, L"1.0.15 · Microsoft Store") == 0, "EN version line");
-        loc_set_language(1);
-        CHECK(ui_format_version_line(buf, ARRAYSIZE(buf), L"1.0.15", L"Microsoft Store 版") &&
-              wcscmp(buf, L"1.0.15 · Microsoft Store 版") == 0, "ZH version line");
-        loc_set_language(-1);
+        CHECK(ui_format_version_line(buf, ARRAYSIZE(buf), L"Version %s · %s", L"1.0.15", L"Microsoft Store") &&
+              wcscmp(buf, L"Version 1.0.15 · Microsoft Store") == 0, "EN version line");
+        CHECK(ui_format_version_line(buf, ARRAYSIZE(buf), L"版本 %s · %s", L"1.0.15", L"Microsoft Store 版") &&
+              wcscmp(buf, L"版本 1.0.15 · Microsoft Store 版") == 0, "ZH version line");
         {
             wchar_t tiny[8];
-            CHECK(!ui_format_version_line(tiny, ARRAYSIZE(tiny), L"1.0.15", L"Microsoft Store"),
+            CHECK(!ui_format_version_line(tiny, ARRAYSIZE(tiny), L"Version %s · %s", L"1.0.15", L"Microsoft Store"),
                   "too small buffer fails");
             CHECK(tiny[0] == L'\0', "a failed version line leaves an empty string");
         }
@@ -935,7 +932,7 @@ int main(void)
                      L"Session blocked: 0\r\n"
                      L"Cumulative blocked: 0\r\n"
                      L"By type: bounce 0, drag 0, wheel 0\r\n"
-                     L"By button:\r\n"
+                     L"By button: none\r\n"
                      L"License: Unknown") == 0,
               "empty snapshot lists zeros and no buttons");
     }
