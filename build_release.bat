@@ -25,3 +25,6 @@ for %%P in (%PLATFORMS%) do (
     msbuild MouseFix.sln /m /p:Configuration=Release /p:Platform=%%P /p:PreferredToolArchitecture=x64 /v:minimal
     if errorlevel 1 exit /b 1
 )
+
+rem Propagate the loop status so callers can gate on this script.
+exit /b %errorlevel%

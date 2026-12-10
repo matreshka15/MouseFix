@@ -110,8 +110,10 @@ jobs:
         run: .\packaging\package.ps1
 
       # package.ps1 writes artifacts/<version>/sha256.txt: the canonical record
-      # of the bundle hash. Verify pins the bundle against it, the version is
-      # exported for the artifact name, and the job summary repeats the line.
+      # of the bundle hash and the commit it was built from. Verify pins the
+      # bundle against it and asserts the recorded commit matches GITHUB_SHA;
+      # the version is exported for the artifact name and the job summary
+      # repeats the hash line.
       - name: Verify packages
         shell: powershell
         run: |
@@ -123,12 +125,18 @@ jobs:
           $lines = @(Get-Content -LiteralPath $sums[0].FullName)
           $versionLine = $lines | Where-Object { $_ -match '^version \S+$' } | Select-Object -First 1
           $hashLine = $lines | Where-Object { $_ -match '  MouseFix-.*\.msixbundle$' } | Select-Object -First 1
-          if (-not $versionLine -or -not $hashLine) {
-            Write-Error "sha256.txt is missing its version or bundle hash line."
+          $commitLine = $lines | Where-Object { $_ -match '^commit [0-9a-f]{40}$' } | Select-Object -First 1
+          if (-not $versionLine -or -not $hashLine -or -not $commitLine) {
+            Write-Error "sha256.txt is missing its version, commit or bundle hash line."
             exit 1
           }
           $version = ($versionLine -split '\s+', 2)[1]
           $hash = $hashLine.Split()[0]
+          $recordedCommit = ($commitLine -split ' ', 2)[1]
+          if ($recordedCommit -ne $env:GITHUB_SHA) {
+            Write-Error "sha256.txt was built from $recordedCommit, GITHUB_SHA is $env:GITHUB_SHA."
+            exit 1
+          }
           if ($env:GITHUB_ENV) {
             "MOUSEFIX_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding ascii -Append
           }
@@ -140,9 +148,10 @@ jobs:
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```'
           }
 
-      # The package is unsigned, so it is not a distributable artifact; publish
-      # the bundle and its hash record together so the download is traceable.
-      - name: Upload package hash
+      # The bundle is unsigned and must not be treated as a trusted store
+      # package. It is still published together with its sha256.txt record
+      # (which names the built commit) so the download is traceable.
+      - name: Upload release package + hash
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: mousefix-${{ env.MOUSEFIX_VERSION }}-package

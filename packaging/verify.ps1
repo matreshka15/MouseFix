@@ -223,14 +223,29 @@ $bundleHash = (Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256).Hash
 # A pinned hash makes verification meaningful for a published artifact: the
 # caller can assert the exact bundle it expects, and sha256.txt (written by
 # package.ps1) must always agree with the file on disk.
-if ($ExpectedSha256 -and ($bundleHash -ne $ExpectedSha256.ToUpperInvariant())) {
+$expectedHash = if ($ExpectedSha256) { $ExpectedSha256.Trim() } else { "" }
+if ($expectedHash -and ($bundleHash -ne $expectedHash.ToUpperInvariant())) {
     throw "Bundle hash $bundleHash does not match expected $ExpectedSha256."
 }
 $sumPath = Join-Path $artifactRoot "sha256.txt"
 if (Test-Path -LiteralPath $sumPath) {
     $sumText = Get-Content -LiteralPath $sumPath -Raw
-    if ($sumText -notmatch [regex]::Escape($bundleHash)) {
-        throw "sha256.txt does not record the bundle hash."
+    # Match the recorded bundle line exactly (hash + MouseFix-<version>.msixbundle)
+    # so an unrelated or wrong-version entry cannot satisfy the check.
+    $expectedBundleLine = "$bundleHash  MouseFix-$Version.msixbundle"
+    $sumLines = @($sumText -split "\r?\n")
+    if ($sumLines -notcontains $expectedBundleLine) {
+        throw "sha256.txt does not record the bundle hash for MouseFix-$Version.msixbundle."
+    }
+    # sha256.txt is only trustworthy when it was produced from the current
+    # HEAD: a stale-but-self-consistent artifact set must not verify.
+    $commitMatch = [regex]::Match($sumText, "(?m)^commit ([0-9a-f]{40})\r?$")
+    if (-not $commitMatch.Success) {
+        throw "sha256.txt does not record the commit it was built from."
+    }
+    $recordedCommit = $commitMatch.Groups[1].Value
+    if ($recordedCommit -ne $headCommit) {
+        throw "sha256.txt was built from $recordedCommit, current HEAD is $headCommit"
     }
 }
 
