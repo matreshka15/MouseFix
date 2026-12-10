@@ -27,6 +27,7 @@
 #include "src/ui/shell_worker.h"
 #include "src/ui/about_window.h"
 #include "src/ui/context_menu.h"
+#include "src/ui/stats_window.h"
 #include "src/ui/ui_format.h"
 #include "src/ui/ui_geometry.h"
 #include "src/ui/ui_theme.h"
@@ -167,6 +168,9 @@ static void ShutdownAppInternal(bool ending_session);
 static InstanceResult ActivateExistingInstance(void);
 static void ShowContextMenu(const HWND hWnd, const int x, const int y);
 static void ShowAboutDialog(void);
+static void ShowStatsWindow(void);
+static void CaptureStatsSnapshot(StatsSnapshot *out);
+static bool ResetStatistics(void *ctx, StatsSnapshot *next);
 static void CopyDiagnosticsText(void);
 static void CDECL ShowErrorMessageBox(LPCWSTR message, ...);
 static void ToggleEnableAll(void);
@@ -1304,6 +1308,11 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			ShowAboutDialog();
 			return 0;
 		}
+		if (LOWORD(wParam) == IDM_OPEN_STATS)
+		{
+			ShowStatsWindow();
+			return 0;
+		}
 		if (LOWORD(wParam) == IDM_TRIAL_BUY)
 		{
 			OpenTrialPurchasePage();
@@ -1330,13 +1339,7 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		}
 		if (LOWORD(wParam) == IDM_RESET_STATS)
 		{
-			debounce_reset_statistics(&g_app.debounce);
-			// The debouncer's counters start again at zero. Drop the sampling
-			// baseline too, or the first blocks after a reset are lost.
-			g_app.last_seen_blocks = 0;
-#ifndef NDEBUG
-			LOG_INFO(&g_app.logger, "Statistics reset");
-#endif
+			ResetStatistics(NULL, NULL);
 			return 0;
 		}
 		if (LOWORD(wParam) == IDM_PRESET_DEFAULT)
@@ -1512,7 +1515,8 @@ static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 	SetForegroundWindow(hWnd);
 	/* The menu is a modal surface: the review prompt must wait for it. */
 	g_app.modal_depth++;
-	context_menu_show(&g_app.context_menu, hWnd, x, y, &g_app.debounce, &g_app.license);
+	context_menu_show(&g_app.context_menu, hWnd, x, y, &g_app.debounce, &g_app.license,
+					  g_app.cumulative_blocks);
 	g_app.modal_depth--;
 }
 
@@ -1648,6 +1652,57 @@ static void CopyDiagnosticsText(void)
 		RequestBalloon(BALLOON_TAG_ABOUT_COPY, LOC_ABOUT_WINDOW_TITLE, LOC_ABOUT_COPY_DONE, NIIF_INFO);
 	else
 		RequestBalloon(BALLOON_TAG_ABOUT_COPY, LOC_ABOUT_WINDOW_TITLE, LOC_ABOUT_COPY_FAILED, NIIF_WARNING);
+}
+
+/* Assemble the snapshot the statistics window renders. Everything it shows
+   comes from here, so the menu entry and the window cannot disagree. */
+static void CaptureStatsSnapshot(StatsSnapshot *out)
+{
+	if (!out)
+		return;
+	ZeroMemory(out, sizeof(*out));
+	out->session_total = debounce_get_total_blocks(&g_app.debounce);
+	out->cumulative_total = g_app.cumulative_blocks;
+	for (int i = 0; i < DEBOUNCE_BLOCK_TYPE_COUNT; i++)
+		out->type_counts[i] = debounce_get_type_blocks(&g_app.debounce, (DebounceBlockType)i);
+	for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+		out->button_counts[i] = debounce_get_button_blocks(&g_app.debounce, (MouseButton)i);
+	/* Expired pauses filtering even when the buttons still look enabled. */
+	out->filtering_enabled = context_menu_filtering_available(g_app.license.state) &&
+							 debounce_is_any_monitored(&g_app.debounce);
+}
+
+/* The one reset path, shared by the tray menu item and the statistics window's
+   reset button. Only the session counters restart at zero; the persisted
+   cumulative total (and the review trigger that reads it) is untouched. */
+static bool ResetStatistics(void *ctx, StatsSnapshot *next)
+{
+	(void)ctx;
+	debounce_reset_statistics(&g_app.debounce);
+	/* Drop the sampling baseline too, or the first blocks after a reset are
+	   lost from the cumulative total. */
+	g_app.last_seen_blocks = 0;
+#ifndef NDEBUG
+	LOG_INFO(&g_app.logger, "Statistics reset");
+#endif
+	if (next)
+		CaptureStatsSnapshot(next);
+	return true;
+}
+
+/* Open the statistics window. Re-entry is ignored: the local modal loop can
+   still dispatch a second menu command. */
+static void ShowStatsWindow(void)
+{
+	StatsSnapshot snapshot;
+
+	if (g_app.modal_depth > 0)
+		return;
+
+	CaptureStatsSnapshot(&snapshot);
+	g_app.modal_depth++;
+	stats_window_show(g_app.hWnd, &snapshot, ResetStatistics, NULL);
+	g_app.modal_depth--;
 }
 
 /* Open the About window and run the action it returns. Re-entry is ignored:

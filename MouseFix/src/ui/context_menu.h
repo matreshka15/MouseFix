@@ -30,11 +30,12 @@ typedef struct
 	HMENU menu;
 } ContextMenuManager;
 
-// Show context menu at specified position
-bool context_menu_show(ContextMenuManager *manager, HWND hwnd, int x, int y, DebounceManager *debounce, const StoreLicenseInfo *license);
+// Show context menu at specified position. cumulative_blocks feeds the
+// clickable statistics entry (grouped by the user locale).
+bool context_menu_show(ContextMenuManager *manager, HWND hwnd, int x, int y, DebounceManager *debounce, const StoreLicenseInfo *license, uint64_t cumulative_blocks);
 
 // Create and populate menu items
-bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce, const StoreLicenseInfo *license);
+bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce, const StoreLicenseInfo *license, uint64_t cumulative_blocks);
 
 // Destroy context menu
 void context_menu_destroy(ContextMenuManager *manager);

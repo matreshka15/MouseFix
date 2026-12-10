@@ -1059,6 +1059,40 @@ int main(void)
     CHECK(context_menu_is_filtering_command(IDM_SMART_DRAG_BASE + 0), "smart drag is a filtering command");
     CHECK(!context_menu_is_filtering_command(IDM_EXIT), "exit is not a filtering command");
     CHECK(!context_menu_is_filtering_command(IDM_ABOUT_DIALOG), "about dialog is not a filtering command");
+    CHECK(!context_menu_is_filtering_command(IDM_OPEN_STATS), "statistics window is not a filtering command");
+
+    /* Task 7 (Spec §3/§11): the old greyed "Total Blocked" row is gone; the
+       first entry is a clickable cumulative count that opens the statistics
+       window, and the number is grouped by the user locale with no unit of
+       its own appended by C code. */
+    TEST("Cumulative menu entry opens the statistics window");
+    {
+        ContextMenuManager menu = {0};
+        StoreLicenseInfo license;
+        wchar_t count[64];
+        wchar_t expected[128];
+        wchar_t actual[128];
+        UINT state;
+
+        memset(&license, 0, sizeof(license));
+        license.state = STORE_LICENSE_FULL;
+        CHECK(context_menu_create(&menu, &manager, &license, 1234), "menu created");
+        if (menu.menu)
+        {
+            state = GetMenuState(menu.menu, 0, MF_BYPOSITION);
+            CHECK(((state & MF_GRAYED) == 0) && ((state & MF_SEPARATOR) == 0),
+                  "the cumulative entry is a clickable string row");
+            CHECK(GetMenuItemID(menu.menu, 0) == IDM_OPEN_STATS,
+                  "the first row is IDM_OPEN_STATS");
+            ui_format_count(count, ARRAYSIZE(count), 1234, NULL);
+            StringCchPrintfW(expected, ARRAYSIZE(expected), loc_str(LOC_STATS_MENU_FMT), count);
+            actual[0] = L'\0';
+            GetMenuStringW(menu.menu, 0, actual, (int)ARRAYSIZE(actual), MF_BYPOSITION);
+            CHECK(wcscmp(actual, expected) == 0,
+                  "the entry text is the localized cumulative format with a grouped count");
+            context_menu_destroy(&menu);
+        }
+    }
 
     TEST("Quick threshold menu derives from the preset table");
     CHECK(context_menu_threshold_value(MOUSE_BUTTON_LEFT, 0) == 40, "left strict");

@@ -1,6 +1,7 @@
 #include "context_menu.h"
 #include "../../menu_ids.h"
 #include "../utils/localization.h"
+#include "ui_format.h"
 #include <strsafe.h>
 
 // Constants
@@ -128,7 +129,7 @@ static void AddSmartDragToggle(HMENU hMenu, MouseButton button, bool enabled)
 }
 
 // Create and populate menu items
-bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce, const StoreLicenseInfo *license)
+bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce, const StoreLicenseInfo *license, uint64_t cumulative_blocks)
 {
 	if (!manager || !debounce)
 		return false;
@@ -144,8 +145,6 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 	   would otherwise change settings nobody is honouring. */
 	bool filtering = context_menu_filtering_available(license ? license->state : STORE_LICENSE_UNKNOWN);
 
-	wchar_t buffer[STATISTICS_BUFFER_SIZE];
-	uint32_t total_blocks = debounce_get_total_blocks(debounce);
 	DebounceButtonConfig configs[MOUSE_BUTTON_COUNT];
 	for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
 		configs[i] = debounce_get_button_config(debounce, (MouseButton)i);
@@ -179,10 +178,16 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 		InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 	}
 
-	// Add general statistics
+	// Cumulative entry: clickable since 1.0.15 (Spec §3) and opens the
+	// statistics window. The count is user-locale grouped and carries no unit
+	// of its own; the localized format string supplies any wording.
 	bool is_enabled = debounce_is_any_monitored(debounce);
-	StringCchPrintf(buffer, STATISTICS_BUFFER_SIZE, loc_str(LOC_TOTAL_BLOCKED), total_blocks);
-	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, buffer);
+	wchar_t cumulative_text[STATISTICS_BUFFER_SIZE];
+	wchar_t stats_text[STATISTICS_BUFFER_SIZE];
+	ui_format_count(cumulative_text, ARRAYSIZE(cumulative_text), cumulative_blocks, NULL);
+	StringCchPrintfW(stats_text, ARRAYSIZE(stats_text), loc_str(LOC_STATS_MENU_FMT), cumulative_text);
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING,
+			   IDM_OPEN_STATS, stats_text);
 
 	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
@@ -368,12 +373,12 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 }
 
 // Show context menu at specified position
-bool context_menu_show(ContextMenuManager *manager, HWND hwnd, int x, int y, DebounceManager *debounce, const StoreLicenseInfo *license)
+bool context_menu_show(ContextMenuManager *manager, HWND hwnd, int x, int y, DebounceManager *debounce, const StoreLicenseInfo *license, uint64_t cumulative_blocks)
 {
 	if (!manager || !hwnd)
 		return false;
 
-	if (!context_menu_create(manager, debounce, license))
+	if (!context_menu_create(manager, debounce, license, cumulative_blocks))
 		return false;
 
 	SetForegroundWindow(hwnd);

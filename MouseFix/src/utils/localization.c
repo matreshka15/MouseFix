@@ -5,7 +5,6 @@
 
 /* Keep the two tables in the same order as LocId. */
 static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
-    L"Total Blocked: %I32u events",
     L"Enable",
     L"Left (%dms)",
     L"Right (%dms)",
@@ -22,7 +21,6 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"Office Mode (60ms)",
     L"Strict Mode (40ms)",
     L"Presets",
-    L"About",
     L"Exit",
     L"Set Threshold",
     L"Enter threshold for %s (%d-%dms):",
@@ -47,12 +45,8 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"Side 1",
     L"Side 2",
     L"Wheel",
-    L"Filters double clicks, reversed wheel steps and dropped drags",
-    L"No telemetry. Mouse data stays on this PC.",
-    L"Microsoft Store page",
     L"© 2026 CodingTech",
     L"Report an issue",
-    L"Email the developer",
     L"Could not open the link.",
     L"Trial: %d days left · Buy full version",
     L"Trial ended · Buy full version",
@@ -100,7 +94,6 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
 };
 
 static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
-    L"已拦截 %I32u 次",
     L"启用",
     L"左键 (%dms)",
     L"右键 (%dms)",
@@ -117,7 +110,6 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"办公模式 (60ms)",
     L"严格模式 (40ms)",
     L"预设",
-    L"关于",
     L"退出",
     L"设置阈值",
     L"输入%s的阈值（%d-%d 毫秒）：",
@@ -142,12 +134,8 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"侧键 1",
     L"侧键 2",
     L"滚轮",
-    L"过滤鼠标老化后的连击、滚轮倒跳和误拖拽",
-    L"没有遥测，鼠标数据不会离开这台电脑",
-    L"Microsoft Store 页面",
     L"© 2026 CodingTech",
     L"反馈问题",
-    L"发邮件给作者",
     L"链接没有打开。",
     L"试用还剩 %d 天 · 购买完整版",
     L"试用已结束 · 购买完整版",
@@ -216,7 +204,7 @@ static bool use_chinese(void)
 const wchar_t *loc_str(LocId id)
 {
     if (id < 0 || id >= LOC_COUNT)
-        id = LOC_TOTAL_BLOCKED;
+        id = LOC_ENABLE;
 
     return use_chinese() ? STRINGS_ZH[id] : STRINGS_EN[id];
 }

@@ -1,0 +1,42 @@
+#pragma once
+
+#include <windows.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "../core/debouncer.h"
+#include "../core/mouse_hook.h"
+
+/* The compact native interception-statistics window from Spec §5 (1.0.15).
+   All of its text lives in standard STATIC/BUTTON controls so screen readers
+   can read it; only the composition bar and the 1px separators are painted
+   directly (Spec §9). The window owns no state: the caller captures a
+   immutable snapshot, and the optional reset callback returns a fresh one
+   that the window renders in place without closing. */
+
+typedef struct
+{
+    /* Current session total (debouncer's per-run block count). */
+    uint32_t session_total;
+    /* Persisted total from g_app.cumulative_blocks; a reset never changes it. */
+    uint64_t cumulative_total;
+    /* DebounceBlockType order: bounce, drag, wheel. */
+    uint32_t type_counts[DEBOUNCE_BLOCK_TYPE_COUNT];
+    /* MouseButton order: left, right, middle, X1, X2, wheel. */
+    uint32_t button_counts[MOUSE_BUTTON_COUNT];
+    /* Filtering can be paused while the trial is expired; shown in no text,
+       kept so a future row can report it without another snapshot change. */
+    bool filtering_enabled;
+} StatsSnapshot;
+
+/* Reset the session counters and fill next with the refreshed snapshot. The
+   window keeps its text and bar in sync with next. Returning false means the
+   reset did not happen and the window keeps showing the current snapshot. */
+typedef bool (*StatsResetFn)(void *ctx, StatsSnapshot *next);
+
+/* Show the window modally (local message loop, WM_QUIT re-posted to the outer
+   loop). The title-bar close button and Esc both close it. The caller keeps
+   snapshot alive for the duration of the call. on_reset/ctx may be NULL: the
+   reset button is then hidden. owner is the main MouseFix window. Returns true
+   when the window ran. */
+bool stats_window_show(HWND owner, const StatsSnapshot *snapshot, StatsResetFn on_reset, void *ctx);

@@ -31,6 +31,7 @@
 // Per-button Smart Drag menu IDs: base + button index.
 #define IDM_SMART_DRAG_BASE (WM_USER + 50)
 
-// About menu IDs
+// About and statistics menu IDs
 #define IDM_ABOUT_DIALOG (WM_USER + 60)
+#define IDM_OPEN_STATS (WM_USER + 61)
 #define IDM_TRIAL_BUY (WM_USER + 44)

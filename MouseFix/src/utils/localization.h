@@ -8,7 +8,6 @@
    Simplified Chinese gets Chinese, everything else gets English. */
 typedef enum
 {
-    LOC_TOTAL_BLOCKED = 0,
     LOC_ENABLE,
     LOC_LEFT_FMT,
     LOC_RIGHT_FMT,
@@ -25,7 +24,6 @@ typedef enum
     LOC_PRESET_OFFICE,
     LOC_PRESET_STRICT,
     LOC_PRESETS,
-    LOC_ABOUT,
     LOC_EXIT,
     LOC_SET_THRESHOLD,
     LOC_ENTER_THRESHOLD_FMT,
@@ -50,12 +48,8 @@ typedef enum
     LOC_BTN_X1,
     LOC_BTN_X2,
     LOC_BTN_WHEEL,
-    LOC_ABOUT_TAGLINE,
-    LOC_ABOUT_PRIVACY,
-    LOC_ABOUT_STORE,
     LOC_ABOUT_COPYRIGHT,
     LOC_HELP_ISSUES,
-    LOC_HELP_EMAIL,
     LOC_LINK_OPEN_FAILED,
     LOC_TRIAL_DAYS_LEFT,
     LOC_TRIAL_EXPIRED_MENU,
