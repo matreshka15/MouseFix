@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Version
+    [string]$Version,
+    [string]$ExpectedSha256
 )
 
 $ErrorActionPreference = "Stop"
@@ -218,6 +219,21 @@ foreach ($package in $bundlePackages) {
 }
 
 $bundleHash = (Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256).Hash
+
+# A pinned hash makes verification meaningful for a published artifact: the
+# caller can assert the exact bundle it expects, and sha256.txt (written by
+# package.ps1) must always agree with the file on disk.
+if ($ExpectedSha256 -and ($bundleHash -ne $ExpectedSha256.ToUpperInvariant())) {
+    throw "Bundle hash $bundleHash does not match expected $ExpectedSha256."
+}
+$sumPath = Join-Path $artifactRoot "sha256.txt"
+if (Test-Path -LiteralPath $sumPath) {
+    $sumText = Get-Content -LiteralPath $sumPath -Raw
+    if ($sumText -notmatch [regex]::Escape($bundleHash)) {
+        throw "sha256.txt does not record the bundle hash."
+    }
+}
+
 Write-Output "Package verification: PASS"
 Write-Output "Bundle: $bundlePath"
 Write-Output "SHA256: $bundleHash"

@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$Version,
-    [switch]$AllowDirty
+    [switch]$AllowDirty,
+    [switch]$NoBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,6 +11,16 @@ $root = Split-Path -Parent $PSScriptRoot
 $versionHeader = Join-Path $root "MouseFix\version_defs.h"
 $manifestTemplate = Join-Path $PSScriptRoot "AppxManifest.template.xml"
 $assets = Join-Path $PSScriptRoot "Assets"
+
+# Artifacts must come from the current sources. Rebuild both architectures
+# first (incremental) unless the caller is iterating on packaging alone.
+if (-not $NoBuild) {
+    Push-Location $root
+    try {
+        & cmd.exe /c build_release.bat
+        if ($LASTEXITCODE -ne 0) { throw "build_release.bat failed with exit code $LASTEXITCODE." }
+    } finally { Pop-Location }
+}
 
 function Get-MouseFixVersion {
     param([string]$HeaderPath)
@@ -164,3 +175,15 @@ Invoke-Checked -FilePath $makeappx -Arguments @("bundle", "/d", $bundleSource, "
 $bundleHash = (Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256).Hash
 Write-Host "Created $bundlePath"
 Write-Host "SHA256: $bundleHash"
+
+# sha256.txt is the canonical hash record: verify.ps1 pins against it and CI
+# uploads it next to the bundle so a downloaded artifact can be checked.
+$lines = @(
+    "version $Version",
+    "commit $headCommit",
+    "$bundleHash  $(Split-Path -Leaf $bundlePath)",
+    "$((Get-FileHash (Join-Path $artifactRoot "MouseFix-$Version-x64.msix") -Algorithm SHA256).Hash)  MouseFix-$Version-x64.msix",
+    "$((Get-FileHash (Join-Path $artifactRoot "MouseFix-$Version-arm64.msix") -Algorithm SHA256).Hash)  MouseFix-$Version-arm64.msix"
+)
+Set-Content -LiteralPath (Join-Path $artifactRoot "sha256.txt") -Value $lines -Encoding ascii
+Write-Host "Wrote $(Join-Path $artifactRoot 'sha256.txt')"

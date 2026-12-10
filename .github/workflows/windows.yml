@@ -3,18 +3,17 @@ name: Windows build and package
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths-ignore:
       - "**/*.md"
       - "docs/**"
       - "assets/**"
-      - "tools/**"
       - ".gitignore"
   pull_request:
     paths-ignore:
       - "**/*.md"
       - "docs/**"
       - "assets/**"
-      - "tools/**"
       - ".gitignore"
   workflow_dispatch:
 
@@ -48,6 +47,7 @@ jobs:
             "packaging\package.ps1",
             "packaging\run-wack.ps1",
             "packaging\verify.ps1",
+            "MouseFix\tests\run_tests.ps1",
             "MouseFix\tests\smoke_test.ps1"
           )
           $failed = $false
@@ -109,37 +109,45 @@ jobs:
         shell: powershell
         run: .\packaging\package.ps1
 
+      # package.ps1 writes artifacts/<version>/sha256.txt: the canonical record
+      # of the bundle hash. Verify pins the bundle against it, the version is
+      # exported for the artifact name, and the job summary repeats the line.
       - name: Verify packages
         shell: powershell
-        run: .\packaging\verify.ps1
-
-      - name: Record package hash
-        shell: powershell
         run: |
-          $bundles = @(Get-ChildItem -Path artifacts -Recurse -Filter *.msixbundle -File)
-          if ($bundles.Count -ne 1) {
-            Write-Error "Expected exactly one .msixbundle in artifacts, found $($bundles.Count)."
+          $sums = @(Get-ChildItem -Path artifacts -Recurse -Filter sha256.txt -File)
+          if ($sums.Count -ne 1) {
+            Write-Error "Expected exactly one sha256.txt in artifacts, found $($sums.Count)."
             exit 1
           }
-          $bundle = $bundles[0]
-          $hash = (Get-FileHash -LiteralPath $bundle.FullName -Algorithm SHA256).Hash
-          $shaLine = "$hash  $($bundle.Name)"
-          $sha256Path = "$($bundle.FullName).sha256"
-          Set-Content -LiteralPath $sha256Path -Value $shaLine -Encoding ascii
-          Write-Host $shaLine
+          $lines = @(Get-Content -LiteralPath $sums[0].FullName)
+          $versionLine = $lines | Where-Object { $_ -match '^version \S+$' } | Select-Object -First 1
+          $hashLine = $lines | Where-Object { $_ -match '  MouseFix-.*\.msixbundle$' } | Select-Object -First 1
+          if (-not $versionLine -or -not $hashLine) {
+            Write-Error "sha256.txt is missing its version or bundle hash line."
+            exit 1
+          }
+          $version = ($versionLine -split '\s+', 2)[1]
+          $hash = $hashLine.Split()[0]
+          if ($env:GITHUB_ENV) {
+            "MOUSEFIX_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding ascii -Append
+          }
+          .\packaging\verify.ps1 -ExpectedSha256 $hash
           if ($env:GITHUB_STEP_SUMMARY) {
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "### Package SHA256"
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```'
-            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $shaLine
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $hashLine
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```'
           }
 
-      # Pinned to the v7 tag commit (v7.0.2). Only the checksum is uploaded;
-      # the unsigned package itself is not a distributable artifact.
+      # The package is unsigned, so it is not a distributable artifact; publish
+      # the bundle and its hash record together so the download is traceable.
       - name: Upload package hash
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: package-sha256
-          path: artifacts/**/*.sha256
+          name: mousefix-${{ env.MOUSEFIX_VERSION }}-package
+          path: |
+            artifacts/**/MouseFix-*.msixbundle
+            artifacts/**/sha256.txt
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90

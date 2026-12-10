@@ -19,6 +19,9 @@ if "%PLATFORMS%"=="" set "PLATFORMS=x64 ARM64"
 
 for %%P in (%PLATFORMS%) do (
     echo === %%P ===
-    msbuild MouseFix.sln /m /p:Configuration=Release /p:Platform=%%P /v:minimal
+    rem HostX86's arm64 CL cannot start on this host and msbuild fails with
+    rem TRK0002. Pin the HostX64 toolset for both platforms: it fixes this
+    rem machine, and the windows-2022 CI runner accepts the same switch.
+    msbuild MouseFix.sln /m /p:Configuration=Release /p:Platform=%%P /p:PreferredToolArchitecture=x64 /v:minimal
     if errorlevel 1 exit /b 1
 )
