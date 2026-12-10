@@ -1776,8 +1776,10 @@ int main(void)
         clear_queue(&m);
         m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
         m.buttons[MOUSE_BUTTON_LEFT].replayInflight = true;
+        m.buttons[MOUSE_BUTTON_LEFT].wheelDirection = 3; /* recovered buttons reset it */
         m.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_CONFIRMING;
         m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued = true;
+        m.buttons[MOUSE_BUTTON_WHEEL].wheelDirection = 1; /* idle pseudo-button keeps it */
         CHECK(debounce_recover_from_lost_input(&m), "all UPs queued");
         CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "left reset to IDLE");
         CHECK(m.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE, "right reset to IDLE");
@@ -1785,6 +1787,10 @@ int main(void)
         CHECK(!m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued, "queued release gate cleared");
         CHECK(m.inject_count >= 2, "one UP queued per held button");
         CHECK(m.inject_count <= MOUSE_BUTTON_COUNT, "no UP for idle buttons");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].wheelDirection == 0,
+              "recovered button clears its wheel baseline");
+        CHECK(m.buttons[MOUSE_BUTTON_WHEEL].wheelDirection == 1,
+              "idle wheel keeps its reversal baseline");
         debounce_cleanup(&m);
     }
 

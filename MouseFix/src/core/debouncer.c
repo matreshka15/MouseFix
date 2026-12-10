@@ -1018,6 +1018,7 @@ bool debounce_recover_from_lost_input(DebounceManager *manager)
 
     INPUT inputs[MOUSE_BUTTON_COUNT];
     MouseButton buttons[MOUSE_BUTTON_COUNT];
+    bool recovered[MOUSE_BUTTON_COUNT] = {false};
     int count = 0;
 
     EnterCriticalSection(&manager->cs);
@@ -1032,6 +1033,7 @@ bool debounce_recover_from_lost_input(DebounceManager *manager)
         {
             fill_mouse_input(&inputs[count], flags, mouse_data);
             buttons[count] = (MouseButton)i;
+            recovered[i] = true;
             count++;
         }
     }
@@ -1050,7 +1052,10 @@ bool debounce_recover_from_lost_input(DebounceManager *manager)
             ButtonDebounceData *data = &manager->buttons[i];
             data->state = BTN_STATE_IDLE;
             data->releaseWasDrag = false;
-            data->wheelDirection = 0;
+            /* A button that was not in the batch was never held, so its
+               wheel reversal baseline is live filtering state: leave it. */
+            if (recovered[i])
+                data->wheelDirection = 0;
             data->replayInflight = false;
             data->upGated = false;
             if (data->releaseQueued)

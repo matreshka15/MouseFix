@@ -195,10 +195,13 @@ static void ArmReleaseTimer(void);
 
 // Arm the deferred-release timer. SetTimer with the same id restarts the
 // countdown, so only arm it when it is not already running; otherwise a
-// continuous stream of events could keep pushing the release back.
+// continuous stream of events could keep pushing the release back. Nothing
+// is armed while no release is pending, so an idle input stream cannot keep
+// a 15ms timer firing for nothing.
 static void ArmReleaseTimer(void)
 {
-	if (!g_app.release_timer_active)
+	if (!g_app.release_timer_active && g_app.hWnd &&
+		debounce_has_pending_releases(&g_app.debounce))
 	{
 		if (SetTimer(g_app.hWnd, 1, 15, NULL))
 			g_app.release_timer_active = true;
