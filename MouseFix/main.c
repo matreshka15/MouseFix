@@ -57,7 +57,6 @@ typedef struct
 	ShellWorker shell_worker;
 	bool shell_worker_ready;
 	bool tray_added;
-	LocId tray_tooltip;
 	UINT taskbar_created_msg;      // Explorer's restart broadcast, cached on the UI thread
 
 	// First failure during setup, shown once the window cannot be created.
@@ -176,6 +175,7 @@ static void MaybeShowTrialExpiredHint(void);
 static void RequestTrayAdd(bool restore);
 static void RequestTrayRemove(void);
 static void RequestTooltip(LocId text);
+static LocId CurrentTooltipId(void);
 static void RequestBalloon(int tag, LocId title, LocId text, DWORD flags);
 static void RequestOpenUrl(LPCWSTR url);
 static void HandleShellResult(WPARAM kind, LPARAM packed);
@@ -304,7 +304,6 @@ static bool InitializeApp(void)
 	}
 	g_app.shell_worker_ready = true;
 
-	g_app.tray_tooltip = LOC_TOOLTIP;
 	g_app.first_run_hint_pending = first_run;
 	RequestTrayAdd(false);
 
@@ -442,6 +441,14 @@ static void RequestTrayRemove(void)
 	shell_worker_submit(&g_app.shell_worker, &job);
 }
 
+// The tray copy follows the license state: an expired trial says so and
+// points at the Store, everything else keeps the neutral hint.
+static LocId CurrentTooltipId(void)
+{
+	return g_app.license.state == STORE_LICENSE_EXPIRED ? LOC_TOOLTIP_TRIAL_ENDED
+												          : LOC_TOOLTIP;
+}
+
 static void RequestTooltip(LocId text)
 {
 	ShellJob job = {0};
@@ -539,7 +546,7 @@ static void HandleShellResult(WPARAM kind, LPARAM packed)
 			g_app.tray_added = true;
 			g_app.tray_retry_pending = false;
 			KillTimer(g_app.hWnd, 2);
-			RequestTooltip(g_app.tray_tooltip);
+			RequestTooltip(CurrentTooltipId());
 			// The hints are submitted only now, so their balloons cannot be
 			// swallowed by a tray that was not there yet.
 			MaybeShowSettingsReadError();
@@ -1285,6 +1292,11 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 				// trigger now that the trial state is known.
 				MaybeShowReviewPrompt();
 			}
+
+			// The icon may already be in the tray with the neutral copy; the
+			// license answer decides what it should read from now on.
+			if (g_app.tray_added)
+				RequestTooltip(CurrentTooltipId());
 		}
 		return 0;
 
@@ -1314,6 +1326,9 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			PostMessage(hWnd, WM_CLOSE, 0, 0);
 			return 0;
 		}
+		if (g_app.license.state == STORE_LICENSE_EXPIRED &&
+			context_menu_is_filtering_command(LOWORD(wParam)))
+			return 0;                 /* the menu greys these too; belt and braces */
 		if (LOWORD(wParam) == IDM_TOGGLE_ENABLE)
 		{
 			ToggleEnableAll();

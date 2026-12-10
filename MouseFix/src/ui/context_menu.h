@@ -15,6 +15,11 @@ extern const int WHEEL_THRESHOLDS[BUTTON_THRESHOLD_COUNT];
 // or larger. Returns false if the text does not fit.
 bool context_menu_format_trial_text(wchar_t *out, size_t cap, int days);
 
+// Filtering is inert once the trial has ended: the menu greys the filtering
+// controls and the WM_COMMAND guard drops their ids.
+bool context_menu_filtering_available(StoreLicenseState state);
+bool context_menu_is_filtering_command(UINT id);
+
 // Context menu manager
 typedef struct
 {

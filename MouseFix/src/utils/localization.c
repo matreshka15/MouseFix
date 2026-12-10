@@ -65,6 +65,8 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"Some settings couldn't be read",
     L"MouseFix started with defaults for this session.",
     L"Restart MouseFix after buying",
+    L"Filtering paused - trial ended",
+    L"MouseFix - trial ended, click to buy",
 };
 
 static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
@@ -129,6 +131,8 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"有些设置没读出来",
     L"这次先按默认值运行。",
     L"购买后重启 MouseFix 生效",
+    L"试用已过期，过滤已暂停",
+    L"MouseFix — 试用已结束，点击购买",
 };
 
 /* Compile-time check that both tables cover every LocId. */

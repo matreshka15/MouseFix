@@ -7,6 +7,7 @@
 #include "../src/utils/review_gate.h"
 #include "../src/ui/ui_geometry.h"
 #include "../src/ui/tray_icon.h"
+#include "../menu_ids.h"
 #include "../src/ui/context_menu.h"
 #include "../src/utils/localization.h"
 #include "../src/utils/store_license.h"
@@ -710,6 +711,21 @@ int main(void)
               "portable copy differs from the packaged copy");
         loc_set_language(-1);
     }
+
+    TEST("Filtering controls are only available while the trial is active");
+    CHECK(context_menu_filtering_available(STORE_LICENSE_FULL), "full: filtering on");
+    CHECK(context_menu_filtering_available(STORE_LICENSE_TRIAL), "trial: filtering on");
+    CHECK(context_menu_filtering_available(STORE_LICENSE_UNKNOWN), "unknown: fail-open on");
+    CHECK(!context_menu_filtering_available(STORE_LICENSE_EXPIRED), "expired: filtering off");
+
+    TEST("Expired-trial menu commands are identified");
+    CHECK(context_menu_is_filtering_command(IDM_TOGGLE_LEFT), "button toggle is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_THRESHOLD_BASE + 1), "quick threshold is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_THRESHOLD_CUSTOM_BASE + 0), "custom threshold is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_PRESET_DEFAULT), "preset is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_SMART_DRAG_BASE + 0), "smart drag is a filtering command");
+    CHECK(!context_menu_is_filtering_command(IDM_EXIT), "exit is not a filtering command");
+    CHECK(!context_menu_is_filtering_command(IDM_ABOUT_OPEN_STORE), "store is not a filtering command");
 
     /* Test 18: Review trigger - block count threshold. */
     TEST("Review trigger: 199 blocks no, 200 blocks yes");
