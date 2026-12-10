@@ -57,7 +57,7 @@ BEGIN
             VALUE "FileDescription", APP_NAME
             VALUE "FileVersion", APP_VERSION_STRING ".0"
             VALUE "InternalName", MOUSEFIX_EXE_NAME
-            VALUE "LegalCopyright", "Copyright (C) 2026 Hank Li"
+            VALUE "LegalCopyright", "Copyright (C) 2026 CodingTech"
             VALUE "OriginalFilename", MOUSEFIX_EXE_NAME
             VALUE "ProductName", APP_NAME
             VALUE "ProductVersion", APP_VERSION_STRING ".0"

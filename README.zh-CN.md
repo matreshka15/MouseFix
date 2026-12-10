@@ -52,7 +52,7 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 | 开机自启 | 默认开，能在「设置 > 应用 > 启动」里关 | 不自动注册，跑一次 `add_to_startup.ps1` |
 | 适合谁 | 装完就忘，不想管版本 | 想看代码、自己定版本 |
 
-两列对应同一份源码，商店版即由本仓库编译而成。当前版本 1.0.14，更早的改动记录在 [CHANGELOG.md](CHANGELOG.md)。
+两列对应同一份源码，商店版即由本仓库编译而成。当前版本 1.0.15，更早的改动记录在 [CHANGELOG.md](CHANGELOG.md)。
 
 <details>
 <summary>从源码编译</summary>

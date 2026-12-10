@@ -2,6 +2,20 @@
 
 MouseFix ships through the Microsoft Store. This file records what changed in the source.
 
+## 1.0.15 — 2026-12-10
+
+- The tray menu's About entry now opens a compact native About window instead of a submenu. The window shows the version and channel (Microsoft Store or portable) plus the copyright, and offers Copy diagnostics, Report an issue and Open Store.
+- The tray menu's cumulative blocked count is now a clickable entry that opens a statistics window: session and cumulative totals, a breakdown per block type (double-click bounce, drag misfire, wheel jitter) with percentages, and a by-button breakdown. "Reset this session" clears the session counters, keeps the cumulative total and refreshes the open window; an empty session has its own layout.
+- Smart Drag releases that are caught are now counted as drag blocks (until now only bounce and wheel blocks were counted).
+- Copyright now reads CodingTech, and the executable's Company metadata is CodingTech.
+
+中文
+
+- 托盘菜单的「关于」改为打开一个紧凑的原生关于窗口，不再展开二级菜单。窗口显示版本、渠道（Microsoft Store 版 / 便携版）与版权，并提供复制诊断信息、反馈问题、打开商店三项操作。
+- 托盘菜单的累计拦截数改为可点击项，点击打开统计窗口：本次运行与累计总数、按拦截类型（误双击 / 拖拽误触 / 滚轮倒跳）的占比、按按键来源的分布。「重置本次统计」只清本次计数、保留累计，并刷新已打开的窗口；本次无数据时使用单独的空态布局。
+- 被 Smart Drag 接住的松开现在按拖拽类型计入统计（此前只统计误双击与滚轮倒跳）。
+- 版权信息改为 CodingTech，可执行文件的公司元数据为 CodingTech。
+
 ## 1.0.14 — 2026-12-10
 
 - The tray icon and shell calls now run on a background worker. The thread that installs the global mouse hook no longer makes Shell calls, so a slow Explorer or a hung Store query cannot freeze input; initialization installs the hook last, and the "never block the hook thread" rule is written down next to the hook.

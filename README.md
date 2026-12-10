@@ -52,7 +52,7 @@ Requires Windows 10 version 1809 (build 17763) or later, 64-bit (x64 or ARM64).
 | Startup | On by default; turn it off in `Settings > Apps > Startup` | Not registered; run `add_to_startup.ps1` once |
 | Best for | Installing once and forgetting about it | Reading the code, running your own build |
 
-Both columns come from the same codebase, and the Store build is compiled from this repository. Currently 1.0.14; see [CHANGELOG.md](CHANGELOG.md) for older changes.
+Both columns come from the same codebase, and the Store build is compiled from this repository. Currently 1.0.15; see [CHANGELOG.md](CHANGELOG.md) for older changes.
 
 <details>
 <summary>Build from source</summary>
