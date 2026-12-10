@@ -16,7 +16,7 @@ MouseFix ships through the Microsoft Store. This file records what changed in th
 - The hook path caches the target window's integrity level instead of querying it for every event.
 - Removed dead code and the duplicated time and threshold sources; the debouncer and the quick-threshold menu each read one source.
 - Engineering: test and harness builds are /W4 /WX, `run_tests.ps1` gates on the exact test and check counts and fails on a mismatch, `package.ps1` rebuilds before packaging and writes `sha256.txt`, `verify.ps1 -ExpectedSha256` pins the bundle hash, and CI publishes the bundle, its hash and the source commit with the tag run. The version still comes from a single macro; x86 configurations stay for manual builds but the default release is still x64 + ARM64.
-- 108 test groups, 606 assertions in a normal account; restricted accounts run 582 checks with 6 skips. Release evidence: [docs/releases/1.0.14-verification.md](docs/releases/1.0.14-verification.md).
+- 108 test groups, 606 assertions, all passing in a normal account; restricted accounts run 582 checks with 6 skips. Release evidence: [docs/releases/1.0.14-verification.md](docs/releases/1.0.14-verification.md).
 
 中文
 

@@ -28,8 +28,8 @@ Restricted environments (sandboxed CI, locked-down kiosk) that cannot write
 `HKCU` skip the 6 registry fixtures instead of failing. There the script accepts
 `Result: 582/582 checks passed in 108 tests (skips=6)` with exactly 6
 `SKIP: ... (access denied)` lines and exit code 0. The 582 is 606 checks minus
-the 24 fixture checks (each of the six fixtures contributes 3 `CHECK`s plus one
-`REGISTRY_FIXTURE_OK` `CHECK`).
+the 24 fixture checks (18 fixture-body checks across 5 `TEST` groups plus 6
+`REGISTRY_FIXTURE_OK` executions).
 
 The negative gate is part of the release gate:
 
@@ -44,16 +44,25 @@ The 108 groups cover, among others:
 
 - the shell worker queue: submit order, drain on stop, overflow rejection,
   stop timeout keeps resources, no submit after stop;
-- the expired-trial gating of the tray menu and tooltip;
-- the single-instance hand-off result and its exit budget;
+- the expired-trial menu gating functions (`context_menu_filtering_available`,
+  `context_menu_is_filtering_command`) and the trial label fitting its buffer;
 - lost-input recovery retry when the injection queue is full;
 - a press queued after a drag release being replayed;
 - the wheel-reversal latch (block a reversal once, not the whole notch);
 - cleanup flushing held releases when the injector stops late;
-- balloon persistence only after a successful notification;
 - the review prompt default button and Esc handling;
 - the input-target integrity cache and the cumulative blocked count;
 - the startup Store query timeout.
+
+Covered by smoke/manual, not the unit suite: the live tray tooltip text and the
+one-time trial-ended tooltip/pending state (`CurrentTooltipId`), balloon "shown"
+persistence only after a successful notification (`HandleShellResult`), and the
+single-instance hand-off result and its exit budget
+(`ActivateExistingInstance`/`INSTANCE_RETRY_ATTEMPTS`) all live in `main.c`,
+which is not compiled into the test binary. The hand-off/restart path is
+covered by `MouseFix\tests\smoke_test.ps1`; the instance error dialogs, tooltip
+text and balloon persistence are covered by the manual checklist (§7 items 1, 8
+and 10).
 
 ## 2. Release builds and version
 
@@ -121,10 +130,14 @@ too: pass a wrong hash and confirm `verify.ps1` exits non-zero and prints
 `does not match expected`. Record both the positive and the negative output in
 `docs/releases/1.0.14-verification.md`.
 
-`sha256.txt` records the commit it was packaged from, so it must be generated
-after the final code commit (if the evidence commit follows, the record names
-the packaged commit, not `HEAD`). MSIX bundles are not byte-reproducible: the
-hash is produced by this command and pinned, never claimed reproducible.
+`sha256.txt` records the commit it was packaged from (artifact commit X, the
+final code/docs commit), so package from a clean tree at X. The evidence
+document is then committed afterwards as the docs-only evidence commit Y. Do
+not re-package after Y: MSIX bundles are not byte-reproducible, so a new package
+would change the hash and leave the hash recorded in the evidence stale.
+Running `verify.ps1` at Y is expected to fail its commit-binding check;
+re-verify by checking out X. The hash is produced by the `package.ps1` run and
+pinned, never claimed reproducible.
 
 ## 4. Replay harness (manual/local gate)
 
@@ -187,8 +200,8 @@ desktop with a real mouse:
    UAC secure desktop). Expected: the release passes through, no stuck button,
    and click/wheel filtering still works.
 7. **UAC secure desktop (known limitation).** Record only what happens: a
-   release on the secure desktop can still be lost (spec §11 H8); this is a
-   known limitation and not a release blocker.
+   release on the secure desktop can still be lost (1.0.13 design spec §11 H8);
+   this is a known limitation and not a release blocker.
 8. **Single-instance hand-off, 10× and slow exit.** Start a new instance
    immediately after Exit, 10 times; each must come up. Also start one while the
    old instance is still exiting. Expected: on failure a clear message names
@@ -213,7 +226,7 @@ worker, the hook thread, or the teardown path; stop and report otherwise.
   package; it can only be observed by watching a Store flight's WER dumps.
 - In-process tray exit from the packaged app needs real package identity.
 - The UAC secure desktop / Ctrl+Alt+Del desktops can still lose an UP;
-  automatic recovery there is a known limitation (spec §11 H8).
+  automatic recovery there is a known limitation (1.0.13 design spec §11 H8).
 - CI tag run and artifact upload need a push; they cannot run locally.
 
 ## 9. Out of scope
