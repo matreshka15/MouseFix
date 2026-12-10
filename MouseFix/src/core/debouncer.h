@@ -54,6 +54,10 @@ typedef struct
     uint32_t thresholdMs;
     uint32_t blocks;
     int32_t wheelDirection;
+    /* The last reversal inside the wheel threshold was blocked. The next wheel
+       event must follow the user again (a second reverse notch, or a step back
+       to the original direction) instead of being swallowed too. */
+    bool wheelReversalLatched;
     ButtonState state;
     bool isMonitored;
     bool smartDragEnabled;

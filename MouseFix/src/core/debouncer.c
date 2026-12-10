@@ -696,14 +696,27 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
             return false;
         }
 
+        /* A reversal inside the threshold is blocked once. After that the
+           latch is spent, so the next notch in the new direction, or a step
+           back to the original one, reaches the target. */
         if (data->wheelDirection != 0 && data->wheelDirection != direction_sign)
         {
             uint64_t elapsed_time = event->timestamp - data->previousTime;
-            if (timestamp_to_ms(elapsed_time) <= data->thresholdMs)
+            if (timestamp_to_ms(elapsed_time) <= data->thresholdMs &&
+                !data->wheelReversalLatched)
             {
                 data->blocks++;
+                data->wheelReversalLatched = true;
                 should_block = true;
             }
+            else
+            {
+                data->wheelReversalLatched = false;
+            }
+        }
+        else
+        {
+            data->wheelReversalLatched = false;
         }
 
         data->wheelDirection = direction_sign;
@@ -1055,7 +1068,10 @@ bool debounce_recover_from_lost_input(DebounceManager *manager)
             /* A button that was not in the batch was never held, so its
                wheel reversal baseline is live filtering state: leave it. */
             if (recovered[i])
+            {
                 data->wheelDirection = 0;
+                data->wheelReversalLatched = false;
+            }
             data->replayInflight = false;
             data->upGated = false;
             if (data->releaseQueued)
@@ -1217,6 +1233,7 @@ void debounce_set_monitored(DebounceManager *manager, MouseButton button, bool m
             data->state = BTN_STATE_IDLE;
             data->releaseWasDrag = false;
             data->wheelDirection = 0;
+            data->wheelReversalLatched = false;
             data->replayInflight = false;
             data->upGated = false;
             if (data->releaseQueued)
@@ -1405,6 +1422,7 @@ void debounce_reset_statistics(DebounceManager *manager)
             manager->buttons[i].state = BTN_STATE_IDLE;
         manager->buttons[i].releaseWasDrag = false;
         manager->buttons[i].wheelDirection = 0;
+        manager->buttons[i].wheelReversalLatched = false;
         manager->buttons[i].replayInflight = false;
         manager->buttons[i].upGated = false;
         if (manager->buttons[i].releaseQueued)

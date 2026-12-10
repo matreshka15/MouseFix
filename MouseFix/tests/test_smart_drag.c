@@ -2878,6 +2878,70 @@ int main(void)
         debounce_cleanup(&m);
     }
 
+    /* Discovery #10: a reversal inside the threshold can be a glitch, but the
+       next notch in the new direction is deliberate. Block the first reversal
+       once, then let the wheel follow the user instead of eating the whole
+       gesture. A step back to the original direction passes as well. */
+    TEST("Wheel reversal is blocked once, then a return step passes");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "wheel latch init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        debounce_set_monitored(&m, MOUSE_BUTTON_WHEEL, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+        m.test_time_us = 1000000;
+
+        MouseEvent plus = {0};
+        plus.button = MOUSE_BUTTON_WHEEL;
+        plus.data = 120;
+        plus.is_down = false;
+        plus.timestamp = m.test_time_us;
+        CHECK(!debounce_process_event(&m, &plus), "+120 passes");
+
+        MouseEvent minus = plus;
+        minus.data = -120;
+        minus.timestamp = m.test_time_us + 10000;
+        CHECK(debounce_process_event(&m, &minus), "-120 is filtered");
+
+        MouseEvent back = plus;
+        back.timestamp = m.test_time_us + 20000;
+        CHECK(!debounce_process_event(&m, &back), "return to +120 passes");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 1,
+              "only the reversal is counted");
+        debounce_cleanup(&m);
+    }
+
+    TEST("Consecutive reverse wheel steps pass after one block");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "wheel latch init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        debounce_set_monitored(&m, MOUSE_BUTTON_WHEEL, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+        m.test_time_us = 1000000;
+
+        MouseEvent plus = {0};
+        plus.button = MOUSE_BUTTON_WHEEL;
+        plus.data = 120;
+        plus.is_down = false;
+        plus.timestamp = m.test_time_us;
+        CHECK(!debounce_process_event(&m, &plus), "+120 passes");
+
+        MouseEvent minus = plus;
+        minus.data = -120;
+        minus.timestamp = m.test_time_us + 10000;
+        CHECK(debounce_process_event(&m, &minus), "-120 is filtered once");
+
+        MouseEvent again = minus;
+        again.timestamp = m.test_time_us + 20000;
+        CHECK(!debounce_process_event(&m, &again), "the next -120 passes");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 1,
+              "the second reverse step is not counted as a block");
+        debounce_cleanup(&m);
+    }
+
     TEST("Wheel zero delta passes");
     {
         DebounceManager m;
