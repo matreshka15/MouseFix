@@ -194,7 +194,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup>
     <Link>
-      <AdditionalDependencies>WindowsApp.lib;Advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>WindowsApp.lib;Advapi32.lib;Dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Platform)'=='Win32'">
@@ -216,6 +216,7 @@
     <ClCompile Include="src\ui\context_menu.c" />
     <ClCompile Include="src\ui\shell_worker.c" />
     <ClCompile Include="src\ui\tray_icon.c" />
+    <ClCompile Include="src\ui\ui_theme.c" />
     <ClCompile Include="src\utils\localization.c" />
     <ClCompile Include="src\utils\logger.c" />
     <ClCompile Include="src\utils\review_gate.c" />
@@ -236,6 +237,7 @@
     <ClInclude Include="src\ui\context_menu.h" />
     <ClInclude Include="src\ui\shell_worker.h" />
     <ClInclude Include="src\ui\ui_geometry.h" />
+    <ClInclude Include="src\ui\ui_theme.h" />
     <ClInclude Include="src\ui\tray_icon.h" />
     <ClInclude Include="src\utils\counter_accumulator.h" />
     <ClInclude Include="src\utils\localization.h" />

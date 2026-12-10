@@ -27,6 +27,7 @@
 #include "src/ui/shell_worker.h"
 #include "src/ui/context_menu.h"
 #include "src/ui/ui_geometry.h"
+#include "src/ui/ui_theme.h"
 #include "src/utils/logger.h"
 #include "src/utils/localization.h"
 #include "src/utils/store_license.h"
@@ -804,28 +805,7 @@ typedef struct
 	HWND hOK;
 	HWND hCancel;
 	HFONT hFont;
-	bool font_owned;
 } InputBoxState;
-
-static HFONT create_input_font(UINT dpi, bool *owned)
-{
-	NONCLIENTMETRICSW metrics;
-	ZeroMemory(&metrics, sizeof(metrics));
-	metrics.cbSize = sizeof(metrics);
-	if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics),
-								   &metrics, 0, dpi))
-	{
-		HFONT font = CreateFontIndirectW(&metrics.lfMessageFont);
-		if (font)
-		{
-			*owned = true;
-			return font;
-		}
-	}
-
-	*owned = false;
-	return (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-}
 
 static void apply_input_font(InputBoxState *state)
 {
@@ -929,16 +909,13 @@ static LRESULT CALLBACK InputBoxProc(HWND hWnd, UINT message, WPARAM wParam, LPA
 						 suggested.bottom - suggested.top,
 						 SWP_NOZORDER | SWP_NOACTIVATE);
 
-			bool new_font_owned = false;
-			HFONT new_font = create_input_font(state->dpi, &new_font_owned);
+			HFONT new_font = ui_theme_create_font(state->dpi, 12, FW_NORMAL);
 			if (new_font)
 			{
 				HFONT old_font = state->hFont;
-				bool old_font_owned = state->font_owned;
 				state->hFont = new_font;
-				state->font_owned = new_font_owned;
 				apply_input_font(state);
-				if (old_font_owned && old_font)
+				if (old_font)
 					DeleteObject(old_font);
 			}
 			layout_input_controls(state);
@@ -1008,8 +985,7 @@ static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial
 				 layout.window.right, layout.window.bottom,
 				 SWP_NOZORDER | SWP_NOACTIVATE);
 
-	if (!state.hFont)
-		state.hFont = create_input_font(dpi, &state.font_owned);
+	state.hFont = ui_theme_create_font(dpi, 12, FW_NORMAL);
 	state.hLabel = CreateWindowExW(0, L"STATIC", prompt,
 								   WS_CHILD | WS_VISIBLE | SS_LEFT,
 								   0, 0, 0, 0,
@@ -1029,7 +1005,7 @@ static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial
 
 	if (!state.hLabel || !state.hEdit || !state.hOK || !state.hCancel)
 	{
-		if (state.font_owned && state.hFont)
+		if (state.hFont)
 			DeleteObject(state.hFont);
 		DestroyWindow(hWnd);
 		return false;
@@ -1072,7 +1048,7 @@ static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial
 		}
 	}
 
-	if (state.font_owned && state.hFont)
+	if (state.hFont)
 		DeleteObject(state.hFont);
 
 	return state.ok_pressed;
