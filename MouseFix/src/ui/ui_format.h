@@ -1,0 +1,60 @@
+﻿#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <wchar.h>
+
+#include "../core/mouse_hook.h"
+
+/* Pure formatting helpers for the About and statistics windows: thousand
+   grouping, percentage allocation, the button-source line, the About version
+   line and the fixed-English diagnostics text. No window or shared state is
+   touched, so every locale/language case can be unit tested. */
+
+/* Snapshot the About window renders into the diagnostics text. */
+typedef struct
+{
+    const wchar_t *version;          /* "1.0.15" */
+    const wchar_t *channel;          /* loc_str(LOC_ABOUT_CHANNEL_STORE) etc. */
+    const wchar_t *arch;             /* "x64" / "ARM64" / "x86" */
+    const wchar_t *windows_version;  /* "10.0.22631" */
+    const wchar_t *preset;           /* "Default (50ms)" etc. (fixed English) */
+    const wchar_t *license;          /* "Full" / "Trial (7 days left)" / "Expired" / "Unknown" */
+    bool filtering_enabled;
+    uint32_t session_total;
+    uint32_t cumulative_total;
+    uint32_t type_counts[3];         /* bounce, drag, wheel (DebounceBlockType order) */
+    uint32_t button_counts[MOUSE_BUTTON_COUNT];
+} UiDiagnostics;
+
+/* Format an integer with the locale's thousands grouping. locale_name == NULL
+   asks for the user's display locale; the diagnostics text passes
+   LOCALE_NAME_INVARIANT so the support text always groups with commas.
+   Returns false and clears out when the value does not fit. */
+bool ui_format_count(wchar_t *out, size_t cap, uint64_t value, const wchar_t *locale_name);
+
+/* Format "N" plus the locale's percent symbol (LOCALE_SPERCENT, falling back
+   to "%"). Returns false and clears out when the result does not fit. */
+bool ui_format_percent(wchar_t *out, size_t cap, uint32_t percent, const wchar_t *locale_name);
+
+/* Split 100 percentage points across parts by largest remainder: floor first,
+   then hand out the leftover points by descending remainder and ascending
+   index. A zero total yields all zeros; a non-zero total always sums to 100. */
+void ui_compute_shares(const uint32_t *parts, int count, uint32_t *out_percent);
+
+/* "Left 800 · Wheel 386 · ...": non-zero counts only, descending count then
+   ascending button index, button names from loc_button_name(). An all-zero set
+   returns false with an empty string. */
+bool ui_format_button_source(wchar_t *out, size_t cap, const uint32_t counts[MOUSE_BUTTON_COUNT],
+                             const wchar_t *locale_name);
+
+/* Caller-localized version line: "<version> · <channel>". The localized
+   "Version"/"版本" label is applied by the caller, so this module stays free
+   of UI sentences. */
+bool ui_format_version_line(wchar_t *out, size_t cap, const wchar_t *version, const wchar_t *channel);
+
+/* Fixed-English support text, one line per detail, CRLF line endings, numbers
+   grouped invariantly. This is the one place UI-localized wording is
+   deliberately not used (Spec §7). */
+bool ui_format_diagnostics(wchar_t *out, size_t cap, const UiDiagnostics *diag);

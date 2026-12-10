@@ -1,4 +1,4 @@
-#include <stdio.h>
+﻿#include <stdio.h>
 #include <assert.h>
 #include <strsafe.h>
 #include "../src/core/debouncer.h"
@@ -14,6 +14,7 @@
 #include "../src/utils/settings_store.h"
 #include "../src/core/input_target.h"
 #include "../src/ui/shell_worker.h"
+#include "../src/ui/ui_format.h"
 
 typedef struct
 {
@@ -755,6 +756,188 @@ int main(void)
         CHECK(wcscmp(loc_str(LOC_FIRST_RUN_TEXT_PORTABLE), loc_str(LOC_FIRST_RUN_TEXT)) != 0,
               "portable copy differs from the packaged copy");
         loc_set_language(-1);
+    }
+
+    TEST("ui_format_count groups thousands by locale");
+    {
+        wchar_t buf[32];
+        CHECK(ui_format_count(buf, ARRAYSIZE(buf), 0, L"en-US"), "0 fits");
+        CHECK(wcscmp(buf, L"0") == 0, "zero");
+        CHECK(ui_format_count(buf, ARRAYSIZE(buf), 1000, L"en-US") && wcscmp(buf, L"1,000") == 0, "1000");
+        CHECK(ui_format_count(buf, ARRAYSIZE(buf), 1234567, L"en-US") && wcscmp(buf, L"1,234,567") == 0, "1234567");
+        CHECK(ui_format_count(buf, ARRAYSIZE(buf), 1234, LOCALE_NAME_INVARIANT) && wcscmp(buf, L"1,234") == 0,
+              "invariant groups the same way");
+        CHECK(!ui_format_count(buf, 4, 1234, L"en-US"), "too small buffer fails");
+        CHECK(buf[0] == L'\0', "a failed count leaves an empty string");
+
+        CHECK(ui_format_percent(buf, ARRAYSIZE(buf), 65, L"en-US") && wcscmp(buf, L"65%") == 0, "percent");
+        CHECK(ui_format_percent(buf, ARRAYSIZE(buf), 0, LOCALE_NAME_INVARIANT) && wcscmp(buf, L"0%") == 0,
+              "zero percent");
+        {
+            wchar_t tiny[2];
+            CHECK(!ui_format_percent(tiny, ARRAYSIZE(tiny), 65, L"en-US"), "percent needs room for its symbol");
+            CHECK(tiny[0] == L'\0', "a failed percent leaves an empty string");
+        }
+    }
+
+    TEST("ui_compute_shares uses the largest remainder");
+    {
+        uint32_t shares[3];
+        uint32_t parts[3] = {800, 300, 134};
+        ui_compute_shares(parts, 3, shares);
+        CHECK(shares[0] == 65 && shares[1] == 24 && shares[2] == 11, "largest remainder");
+
+        uint32_t tie[3] = {1, 1, 1};
+        ui_compute_shares(tie, 3, shares);
+        CHECK(shares[0] == 34 && shares[1] == 33 && shares[2] == 33, "tie -> lower index first");
+
+        uint32_t single[3] = {1, 0, 0};
+        ui_compute_shares(single, 3, shares);
+        CHECK(shares[0] == 100 && shares[1] == 0 && shares[2] == 0, "a single part takes all 100");
+
+        uint32_t fractional[3] = {1, 2, 3};
+        ui_compute_shares(fractional, 3, shares);
+        CHECK(shares[0] == 17 && shares[1] == 33 && shares[2] == 50,
+              "the leftover point goes to the largest fraction");
+        CHECK(shares[0] + shares[1] + shares[2] == 100, "shares sum to 100");
+
+        uint32_t zero[3] = {0, 0, 0};
+        ui_compute_shares(zero, 3, shares);
+        CHECK(shares[0] == 0 && shares[1] == 0 && shares[2] == 0, "empty total -> zeros");
+    }
+
+    TEST("ui_format_button_source orders by count and skips zeros");
+    {
+        wchar_t buf[192];
+        uint32_t counts[MOUSE_BUTTON_COUNT] = {800, 40, 2, 5, 1, 386};
+
+        loc_set_language(0);
+        CHECK(ui_format_button_source(buf, ARRAYSIZE(buf), counts, L"en-US"), "EN button source fits");
+        CHECK(wcscmp(buf, L"Left 800 · Wheel 386 · Right 40 · Side 1 5 · Middle 2 · Side 2 1") == 0,
+              "EN order: count desc, index asc, zero skipped");
+
+        loc_set_language(1);
+        CHECK(ui_format_button_source(buf, ARRAYSIZE(buf), counts, L"en-US"), "ZH button source fits");
+        CHECK(wcscmp(buf, L"左键 800 · 滚轮 386 · 右键 40 · 侧键 1 5 · 中键 2 · 侧键 2 1") == 0,
+              "ZH button names and order");
+        loc_set_language(0);
+
+        uint32_t tied[MOUSE_BUTTON_COUNT] = {5, 5, 0, 0, 0, 0};
+        CHECK(ui_format_button_source(buf, ARRAYSIZE(buf), tied, L"en-US") && wcscmp(buf, L"Left 5 · Right 5") == 0,
+              "equal counts keep the button index order");
+
+        uint32_t grouped[MOUSE_BUTTON_COUNT] = {1234567, 0, 0, 0, 0, 0};
+        CHECK(ui_format_button_source(buf, ARRAYSIZE(buf), grouped, L"en-US") && wcscmp(buf, L"Left 1,234,567") == 0,
+              "counts use the same locale grouping");
+
+        uint32_t empty[MOUSE_BUTTON_COUNT] = {0, 0, 0, 0, 0, 0};
+        CHECK(!ui_format_button_source(buf, ARRAYSIZE(buf), empty, L"en-US"), "all zero -> false");
+        CHECK(buf[0] == L'\0', "all zero -> empty string");
+
+        uint32_t only_right[MOUSE_BUTTON_COUNT] = {0, 7, 0, 0, 0, 0};
+        CHECK(ui_format_button_source(buf, ARRAYSIZE(buf), only_right, L"en-US") && wcscmp(buf, L"Right 7") == 0,
+              "a single non-zero button has no separator");
+
+        {
+            wchar_t tiny[8];
+            CHECK(!ui_format_button_source(tiny, ARRAYSIZE(tiny), counts, L"en-US"), "too small buffer fails");
+            CHECK(tiny[0] == L'\0', "a failed button source leaves an empty string");
+        }
+        loc_set_language(-1);
+    }
+
+    TEST("ui_format_version_line joins the caller-localized pieces");
+    {
+        wchar_t buf[64];
+        loc_set_language(0);
+        CHECK(ui_format_version_line(buf, ARRAYSIZE(buf), L"1.0.15", L"Microsoft Store") &&
+              wcscmp(buf, L"1.0.15 · Microsoft Store") == 0, "EN version line");
+        loc_set_language(1);
+        CHECK(ui_format_version_line(buf, ARRAYSIZE(buf), L"1.0.15", L"Microsoft Store 版") &&
+              wcscmp(buf, L"1.0.15 · Microsoft Store 版") == 0, "ZH version line");
+        loc_set_language(-1);
+        {
+            wchar_t tiny[8];
+            CHECK(!ui_format_version_line(tiny, ARRAYSIZE(tiny), L"1.0.15", L"Microsoft Store"),
+                  "too small buffer fails");
+            CHECK(tiny[0] == L'\0', "a failed version line leaves an empty string");
+        }
+    }
+
+    TEST("ui_format_diagnostics matches the fixed support format");
+    {
+        UiDiagnostics diag;
+        memset(&diag, 0, sizeof(diag));
+        diag.version = L"1.0.15";
+        diag.channel = L"Microsoft Store";
+        diag.arch = L"x64";
+        diag.windows_version = L"10.0.22631";
+        diag.preset = L"Default (50ms)";
+        diag.license = L"Full";
+        diag.filtering_enabled = true;
+        diag.session_total = 1234;
+        diag.cumulative_total = 12345;
+        diag.type_counts[0] = 800;
+        diag.type_counts[1] = 300;
+        diag.type_counts[2] = 134;
+        diag.button_counts[MOUSE_BUTTON_LEFT] = 800;
+        diag.button_counts[MOUSE_BUTTON_RIGHT] = 40;
+        diag.button_counts[MOUSE_BUTTON_MIDDLE] = 2;
+        diag.button_counts[MOUSE_BUTTON_X1] = 5;
+        diag.button_counts[MOUSE_BUTTON_X2] = 1;
+        diag.button_counts[MOUSE_BUTTON_WHEEL] = 386;
+
+        wchar_t buf[1024];
+        CHECK(ui_format_diagnostics(buf, ARRAYSIZE(buf), &diag), "diagnostics fit");
+        CHECK(wcscmp(buf,
+                     L"MouseFix 1.0.15\r\n"
+                     L"Channel: Microsoft Store\r\n"
+                     L"Arch: x64\r\n"
+                     L"Windows: 10.0.22631\r\n"
+                     L"Filtering: on\r\n"
+                     L"Preset: Default (50ms)\r\n"
+                     L"Session blocked: 1,234\r\n"
+                     L"Cumulative blocked: 12,345\r\n"
+                     L"By type: bounce 800, drag 300, wheel 134\r\n"
+                     L"By button: Left 800, Wheel 386, Right 40, Side 1 5, Middle 2, Side 2 1\r\n"
+                     L"License: Full") == 0,
+              "diagnostics text matches Spec section 7 line for line");
+
+        diag.filtering_enabled = false;
+        diag.cumulative_total = 1234567;
+        CHECK(ui_format_diagnostics(buf, ARRAYSIZE(buf), &diag), "diagnostics fit with filtering off");
+        CHECK(wcsstr(buf, L"Filtering: off\r\n") != NULL, "filtering off is spelled out");
+        CHECK(wcsstr(buf, L"Cumulative blocked: 1,234,567\r\n") != NULL, "cumulative uses invariant grouping");
+
+        {
+            wchar_t tiny[48];
+            CHECK(!ui_format_diagnostics(tiny, ARRAYSIZE(tiny), &diag), "too small buffer fails");
+            CHECK(tiny[0] == L'\0', "a failed diagnostics text leaves an empty string");
+        }
+
+        UiDiagnostics empty;
+        memset(&empty, 0, sizeof(empty));
+        empty.version = L"1.0.15";
+        empty.channel = L"Portable";
+        empty.arch = L"ARM64";
+        empty.windows_version = L"10.0.26100";
+        empty.preset = L"Custom";
+        empty.license = L"Unknown";
+        wchar_t empty_buf[1024];
+        CHECK(ui_format_diagnostics(empty_buf, ARRAYSIZE(empty_buf), &empty), "empty snapshot fits");
+        CHECK(wcscmp(empty_buf,
+                     L"MouseFix 1.0.15\r\n"
+                     L"Channel: Portable\r\n"
+                     L"Arch: ARM64\r\n"
+                     L"Windows: 10.0.26100\r\n"
+                     L"Filtering: off\r\n"
+                     L"Preset: Custom\r\n"
+                     L"Session blocked: 0\r\n"
+                     L"Cumulative blocked: 0\r\n"
+                     L"By type: bounce 0, drag 0, wheel 0\r\n"
+                     L"By button:\r\n"
+                     L"License: Unknown") == 0,
+              "empty snapshot lists zeros and no buttons");
     }
 
     TEST("Filtering controls are only available while the trial is active");
