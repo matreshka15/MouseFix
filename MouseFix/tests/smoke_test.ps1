@@ -74,17 +74,22 @@ try {
     }
     [MouseFixSmokeNative]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     $second = Start-Process -FilePath $Exe -PassThru
-    Start-Sleep -Seconds 5
-    $second.Refresh()
-    if ($second.HasExited) {
-        throw "The restarted instance exited with code $($second.ExitCode) instead of taking over."
+    $window = [IntPtr]::Zero
+    for ($i = 0; $i -lt 50; $i++) {
+        Start-Sleep -Milliseconds 100
+        $second.Refresh()
+        if ($second.HasExited) {
+            throw "The restarted instance exited with code $($second.ExitCode) instead of taking over."
+        }
+        $window = [MouseFixSmokeNative]::FindWindow("MouseDebouncerWndClass", [NullString]::Value)
+        if ($window -ne [IntPtr]::Zero) {
+            break
+        }
+    }
+    if ($window -eq [IntPtr]::Zero) {
+        throw "The restarted MouseFix window was not found within 5 seconds."
     }
     Write-Output "restart handoff second instance alive"
-
-    $window = [MouseFixSmokeNative]::FindWindow("MouseDebouncerWndClass", [NullString]::Value)
-    if ($window -eq [IntPtr]::Zero) {
-        throw "The restarted MouseFix window was not found."
-    }
     [MouseFixSmokeNative]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     if (-not $second.WaitForExit(5000)) {
         Stop-Process -Id $second.Id -Force

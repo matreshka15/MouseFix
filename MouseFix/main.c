@@ -127,8 +127,9 @@ static AppState g_app = {0};
 /* A second launch retries this long for a copy that is on its way out: the old
    process keeps the mutex until the very end of wWinMain even though it
    destroys its window earlier. A normal exit spends up to a second on the
-   license thread and up to two more on a stuck injector; 20 x 250 ms = 5 s
-   covers that ~3 s worst case with two seconds to spare. */
+   license thread, up to two more on a stuck injector and up to one on the
+   shell worker; 20 x 250 ms = 5 s covers that ~4 s worst case with about
+   one second to spare. */
 #define INSTANCE_RETRY_ATTEMPTS 20
 #define INSTANCE_RETRY_DELAY_MS 250
 #define INPUT_BOX_CLASS_NAME L"InputBoxClass"
@@ -1720,13 +1721,19 @@ static InstanceResult ActivateExistingInstance(void)
 		HWND existing = FindWindowW(WINDOW_CLASS_NAME, NULL);
 		if (existing)
 		{
-			/* UIPI drops this without an error when the running copy sits
-			   at a higher integrity level (elevated). Say why the launch
-			   cannot hand off instead of exiting as if it worked. */
+			/* UIPI fails the post with ERROR_ACCESS_DENIED when the running
+			   copy sits at a higher integrity level (elevated); say why the
+			   launch cannot hand off. Other failures are transient (the old
+			   window can die right after FindWindow), so keep retrying. */
+			SetLastError(0);
 			if (!PostMessageW(existing, WM_MOUSEFIX_SHOW, 0, 0))
 			{
-				ShowErrorMessageBox(loc_str(LOC_ALREADY_RUNNING_ELEVATED));
-				return INSTANCE_REPORTED;
+				if (GetLastError() == ERROR_ACCESS_DENIED)
+				{
+					ShowErrorMessageBox(loc_str(LOC_ALREADY_RUNNING_ELEVATED));
+					return INSTANCE_REPORTED;
+				}
+				continue; // transient: keep retrying the hand-off
 			}
 			return INSTANCE_ACTIVATED;
 		}
