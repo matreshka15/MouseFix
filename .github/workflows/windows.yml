@@ -83,12 +83,20 @@ jobs:
           msbuild MouseFix\MouseFix.sln /p:Configuration=Debug /p:Platform=x64 /v:minimal
           if errorlevel 1 exit /b 1
 
+      # The batch file is a thin wrapper around run_tests.ps1, which gates on
+      # the exact test/check counts and appends the "test-gate" result to
+      # $GITHUB_STEP_SUMMARY when the runner provides it.
       - name: Unit tests
         shell: cmd
         run: |
           call MouseFix\tests\run_tests.bat
           if errorlevel 1 exit /b 1
 
+      # Compile-only gate: build_harness.bat must stay warning-free with
+      # /W4 /WX. The harness itself installs a real mouse hook and injects
+      # real input, so running it requires an interactive desktop and is a
+      # manual local release-checklist gate (MouseFix\tests\run_replay_harness.bat),
+      # never a CI step.
       - name: Build replay harness
         shell: cmd
         run: build_harness.bat

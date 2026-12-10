@@ -2232,6 +2232,9 @@ int main(void)
            thread object as well so cleanup cannot race those last
            instructions. */
         WaitForSingleObject(lifecycle.inject_thread, 2000);
+        /* Cleanup's late-flush branch now injects through send_input; keep the
+           test off the real SendInput path. */
+        lifecycle.send_input = stub_send_capture;
         debounce_cleanup(&lifecycle);
         CHECK(lifecycle.inject_thread == NULL, "handle closes after the worker exits");
         CHECK(lifecycle.inject_event == NULL, "event closes after the worker exits");

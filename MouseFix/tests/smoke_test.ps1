@@ -20,6 +20,8 @@ public static class MouseFixSmokeNative {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     public static extern IntPtr FindWindow(string className, string windowName);
     [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 }
 "@
@@ -75,15 +77,22 @@ try {
     [MouseFixSmokeNative]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     $second = Start-Process -FilePath $Exe -PassThru
     $window = [IntPtr]::Zero
+    $windowPid = [uint32]0
     for ($i = 0; $i -lt 50; $i++) {
         Start-Sleep -Milliseconds 100
         $second.Refresh()
         if ($second.HasExited) {
             throw "The restarted instance exited with code $($second.ExitCode) instead of taking over."
         }
-        $window = [MouseFixSmokeNative]::FindWindow("MouseDebouncerWndClass", [NullString]::Value)
-        if ($window -ne [IntPtr]::Zero) {
-            break
+        $candidate = [MouseFixSmokeNative]::FindWindow("MouseDebouncerWndClass", [NullString]::Value)
+        if ($candidate -ne [IntPtr]::Zero) {
+            # During a slow shutdown the class can still name the dying old
+            # window. Only accept a window owned by the restarted process.
+            [MouseFixSmokeNative]::GetWindowThreadProcessId($candidate, [ref]$windowPid) | Out-Null
+            if ($windowPid -eq $second.Id) {
+                $window = $candidate
+                break
+            }
         }
     }
     if ($window -eq [IntPtr]::Zero) {
