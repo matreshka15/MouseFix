@@ -5,6 +5,7 @@
 #include <windows.h>
 #include "mouse_hook.h"
 #include "input_target.h"
+#include "time_manager.h"
 
 /* Default thresholds in ms, ordered like MouseButton (Left/Right/Middle/X1/X2/Wheel).
    This is the single source of truth for the fresh-install defaults: debounce_init
@@ -80,7 +81,6 @@ typedef struct
        newer one (or reset its state) when the stalled SendInput finally
        completes. */
     uint32_t releaseSerial;
-    uint8_t _padding[1];
 } __declspec(align(64)) ButtonDebounceData;
 
 /* Cap on pending injected events. Only a drag release plus a replayed press
@@ -140,9 +140,10 @@ typedef struct
 {
     ButtonDebounceData buttons[MOUSE_BUTTON_COUNT];
     CRITICAL_SECTION cs;
-    uint8_t _padding2[16];
-    int64_t qpc_frequency;
-    bool qpc_available;
+
+    /* Shared with the mouse hook so production timestamps come from one QPC
+       source; NULL falls back to GetTickCount64()*1000. */
+    const TimeManager *time_source;
 
     /* Unit tests drive the deferred-release timer from a fixed clock instead
        of racing the real one. Production leaves use_test_time false. */
@@ -173,6 +174,10 @@ typedef struct
 } __declspec(align(64)) DebounceManager;
 
 bool debounce_init(DebounceManager *manager);
+/* Point the debouncer at the shared time source used by the hook. A NULL
+   source falls back to GetTickCount64()*1000; unit tests leave it unset and
+   drive debounce_get_timestamp from test_time_us instead. */
+void debounce_set_time_source(DebounceManager *manager, const TimeManager *time_source);
 void debounce_cleanup(DebounceManager *manager);
 bool debounce_stop(DebounceManager *manager, DWORD timeout_ms);
 void debounce_flush_all_ups(DebounceManager *manager);

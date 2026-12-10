@@ -3,7 +3,6 @@
 #include <strsafe.h>
 #include "../src/core/debouncer.h"
 #include "../src/core/settings_migration.h"
-#include "../src/utils/review_prompt.h"
 #include "../src/utils/review_gate.h"
 #include "../src/ui/ui_geometry.h"
 #include "../src/ui/tray_icon.h"
@@ -770,6 +769,14 @@ int main(void)
     CHECK(context_menu_is_filtering_command(IDM_SMART_DRAG_BASE + 0), "smart drag is a filtering command");
     CHECK(!context_menu_is_filtering_command(IDM_EXIT), "exit is not a filtering command");
     CHECK(!context_menu_is_filtering_command(IDM_ABOUT_OPEN_STORE), "store is not a filtering command");
+
+    TEST("Quick threshold menu derives from the preset table");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_LEFT, 0) == 40, "left strict");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_LEFT, 1) == 50, "left default");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_LEFT, 2) == 60, "left office");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_WHEEL, 0) == 20, "wheel strict");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_WHEEL, 1) == 30, "wheel default");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_WHEEL, 2) == 35, "wheel office");
 
     /* Test 18: Review trigger - block count threshold. */
     TEST("Review trigger: 199 blocks no, 200 blocks yes");

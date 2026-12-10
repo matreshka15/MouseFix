@@ -1,5 +1,4 @@
 #pragma comment(lib, "comctl32.lib")
-#pragma comment(lib, "Winmm.lib")
 #pragma comment(lib, "Wtsapi32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #define STRICT
@@ -33,7 +32,6 @@
 #include "src/utils/store_license.h"
 #include "src/utils/counter_accumulator.h"
 #include "src/utils/settings_store.h"
-#include "src/utils/review_prompt.h"
 #include "src/utils/review_gate.h"
 
 // Global application state
@@ -273,6 +271,8 @@ static bool InitializeApp(void)
 		g_app.init_error_code = GetLastError();
 		return false;
 	}
+	// Share the time manager with the debouncer so both read the same clock.
+	debounce_set_time_source(&g_app.debounce, &g_app.time_manager);
 
 	// Load saved settings; debounce_init filled in the defaults for any missing value.
 	SettingsLoadStatus settings_status = LoadSettingsStatus();
@@ -1420,8 +1420,8 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 
 				if (threshold_index < BUTTON_THRESHOLD_COUNT)
 				{
-					const int *thresholds = (button_id == MOUSE_BUTTON_WHEEL) ? WHEEL_THRESHOLDS : BUTTON_THRESHOLDS;
-					SetButtonThreshold((MouseButton)button_id, thresholds[threshold_index]);
+					SetButtonThreshold((MouseButton)button_id,
+						context_menu_threshold_value((MouseButton)button_id, threshold_index));
 					return 0;
 				}
 			}
@@ -1772,6 +1772,9 @@ static InstanceResult ActivateExistingInstance(void)
 int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ PWSTR lpCmdLine, _In_ int nCmdShow)
 {
 	(void)hPrevInstance;
+	/* The entry point must keep all four parameters (stdcall ABI on x86), so
+	   mark the unused command line argument here instead of leaving C4100,
+	   which is fatal under /W4 /WX. */
 	(void)lpCmdLine;
 	(void)nCmdShow;
 
@@ -1815,9 +1818,6 @@ int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 
 	g_app.hInstance = hInstance;
 	g_app.init_error = LOC_COUNT;
-
-	// Process command line arguments
-	// TODO: Implement command line parsing
 
 	// Register window class
 	if (!RegisterInvisibleClass(hInstance))

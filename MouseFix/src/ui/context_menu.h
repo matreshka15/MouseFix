@@ -4,11 +4,15 @@
 #include "../core/debouncer.h"
 #include "../utils/store_license.h"
 
-// Quick threshold choices shown in each button submenu. Shared with the
-// WM_COMMAND handler in main.c so the values live in one place.
+// Quick threshold choices shown in each button submenu.
 #define BUTTON_THRESHOLD_COUNT 3
-extern const int BUTTON_THRESHOLDS[BUTTON_THRESHOLD_COUNT];
-extern const int WHEEL_THRESHOLDS[BUTTON_THRESHOLD_COUNT];
+
+// One quick-threshold value, derived from the preset table so the menu and the
+// preset apply path cannot drift. index 0/1/2 selects
+// DEBOUNCE_PRESET_STRICT/DEFAULT/OFFICE; returns 0 for an unknown button or
+// index. Shared with the WM_COMMAND handler in main.c so the values live in
+// one place.
+int context_menu_threshold_value(MouseButton button, int index);
 
 // Format the trial label ("Trial: N days left ... Buy full version"). The
 // English copy needs more than 32 characters, so callers pass a 64-char buffer

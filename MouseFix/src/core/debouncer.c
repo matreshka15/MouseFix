@@ -49,13 +49,15 @@ uint64_t debounce_get_timestamp(DebounceManager *manager)
 {
     if (manager && manager->use_test_time)
         return manager->test_time_us;
-    if (manager && manager->qpc_available)
-    {
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return time_manager_ticks_to_us((uint64_t)now.QuadPart, (uint64_t)manager->qpc_frequency);
-    }
+    if (manager && manager->time_source)
+        return time_manager_get_current_time(manager->time_source);
     return GetTickCount64() * 1000;
+}
+
+void debounce_set_time_source(DebounceManager *manager, const TimeManager *time_source)
+{
+    if (manager)
+        manager->time_source = time_source;
 }
 
 static uint64_t timestamp_to_ms(uint64_t timestamp)
@@ -531,10 +533,6 @@ bool debounce_init(DebounceManager *manager)
         manager->buttons[i].isMonitored = true;
         manager->buttons[i].smartDragEnabled = (i == MOUSE_BUTTON_LEFT);
     }
-
-    LARGE_INTEGER freq;
-    manager->qpc_available = QueryPerformanceFrequency(&freq) != 0;
-    manager->qpc_frequency = manager->qpc_available ? freq.QuadPart : 0;
 
     InitializeCriticalSection(&manager->cs);
     manager->cs_ready = true;

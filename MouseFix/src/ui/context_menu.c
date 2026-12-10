@@ -8,25 +8,33 @@
 #define STATISTICS_BUFFER_SIZE 128
 #define THRESHOLD_TEXT_BUFFER_SIZE 32
 #define MENU_TEXT_BUFFER_SIZE 64
-#define BUTTON_MENU_TEXT_BUFFER_SIZE 64
 
 /* InsertMenu takes its position as a UINT; -1 means "append at the end". The
    bare int literal is a signed/unsigned mismatch (C4245 at /W4), so cast the
    sentinel once here instead of at every call site. */
 #define MENU_APPEND_POSITION ((UINT)-1)
 
-// Button thresholds (3 presets matching global Presets + custom)
-const int BUTTON_THRESHOLDS[BUTTON_THRESHOLD_COUNT] = {40, 50, 60};
-const int WHEEL_THRESHOLDS[BUTTON_THRESHOLD_COUNT] = {20, 30, 35};
-
-// Button configuration
-static const MouseButton BUTTON_TYPES[] = {
-	MOUSE_BUTTON_LEFT,
-	MOUSE_BUTTON_RIGHT,
-	MOUSE_BUTTON_MIDDLE,
-	MOUSE_BUTTON_X1,
-	MOUSE_BUTTON_X2};
-static const int BUTTON_TYPE_COUNT = 5;
+// Quick-threshold values come from the preset table instead of a second,
+// hand-maintained copy. Presets keep the five non-wheel buttons equal, so one
+// array serves all of them.
+int context_menu_threshold_value(MouseButton button, int index)
+{
+	static const DebouncePresetId order[BUTTON_THRESHOLD_COUNT] = {
+		DEBOUNCE_PRESET_STRICT, DEBOUNCE_PRESET_DEFAULT, DEBOUNCE_PRESET_OFFICE};
+	if (button < 0 || button >= MOUSE_BUTTON_COUNT || index < 0 || index >= BUTTON_THRESHOLD_COUNT)
+		return 0;
+	const DebouncePreset *preset = &DEBOUNCE_PRESETS[order[index]];
+	switch (button)
+	{
+	case MOUSE_BUTTON_LEFT:   return (int)preset->left;
+	case MOUSE_BUTTON_RIGHT:  return (int)preset->right;
+	case MOUSE_BUTTON_MIDDLE: return (int)preset->middle;
+	case MOUSE_BUTTON_X1:     return (int)preset->x1;
+	case MOUSE_BUTTON_X2:     return (int)preset->x2;
+	case MOUSE_BUTTON_WHEEL:  return (int)preset->wheel;
+	default:                  return 0;
+	}
+}
 
 // Format the trial label into the caller's 64-char-or-larger buffer. The old
 // 32-char threshold buffer truncated the English copy, so callers must check
@@ -214,25 +222,34 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 		return false;
 	}
 
+	// Quick-threshold values for the submenus, taken from the preset table.
+	int button_thresholds[BUTTON_THRESHOLD_COUNT];
+	int wheel_thresholds[BUTTON_THRESHOLD_COUNT];
+	for (int i = 0; i < BUTTON_THRESHOLD_COUNT; i++)
+	{
+		button_thresholds[i] = context_menu_threshold_value(MOUSE_BUTTON_LEFT, i);
+		wheel_thresholds[i] = context_menu_threshold_value(MOUSE_BUTTON_WHEEL, i);
+	}
+
 	// Add threshold items for each button
-	AddThresholdMenuItems(hLeftMenu, MOUSE_BUTTON_LEFT, BUTTON_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_LEFT].threshold_ms);
-	AddThresholdMenuItems(hRightMenu, MOUSE_BUTTON_RIGHT, BUTTON_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_RIGHT].threshold_ms);
-	AddThresholdMenuItems(hMiddleMenu, MOUSE_BUTTON_MIDDLE, BUTTON_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_MIDDLE].threshold_ms);
-	AddThresholdMenuItems(hX1Menu, MOUSE_BUTTON_X1, BUTTON_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_X1].threshold_ms);
-	AddThresholdMenuItems(hX2Menu, MOUSE_BUTTON_X2, BUTTON_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_X2].threshold_ms);
+	AddThresholdMenuItems(hLeftMenu, MOUSE_BUTTON_LEFT, button_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_LEFT].threshold_ms);
+	AddThresholdMenuItems(hRightMenu, MOUSE_BUTTON_RIGHT, button_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_RIGHT].threshold_ms);
+	AddThresholdMenuItems(hMiddleMenu, MOUSE_BUTTON_MIDDLE, button_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_MIDDLE].threshold_ms);
+	AddThresholdMenuItems(hX1Menu, MOUSE_BUTTON_X1, button_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_X1].threshold_ms);
+	AddThresholdMenuItems(hX2Menu, MOUSE_BUTTON_X2, button_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_X2].threshold_ms);
 
 	// Add threshold items for wheel
-	AddThresholdMenuItems(hWheelMenu, MOUSE_BUTTON_WHEEL, WHEEL_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_WHEEL].threshold_ms);
+	AddThresholdMenuItems(hWheelMenu, MOUSE_BUTTON_WHEEL, wheel_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_WHEEL].threshold_ms);
 
 	// Add custom threshold option for buttons
-	AddCustomThresholdOption(hLeftMenu, MOUSE_BUTTON_LEFT, BUTTON_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_LEFT].threshold_ms);
-	AddCustomThresholdOption(hRightMenu, MOUSE_BUTTON_RIGHT, BUTTON_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_RIGHT].threshold_ms);
-	AddCustomThresholdOption(hMiddleMenu, MOUSE_BUTTON_MIDDLE, BUTTON_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_MIDDLE].threshold_ms);
-	AddCustomThresholdOption(hX1Menu, MOUSE_BUTTON_X1, BUTTON_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_X1].threshold_ms);
-	AddCustomThresholdOption(hX2Menu, MOUSE_BUTTON_X2, BUTTON_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_X2].threshold_ms);
+	AddCustomThresholdOption(hLeftMenu, MOUSE_BUTTON_LEFT, button_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_LEFT].threshold_ms);
+	AddCustomThresholdOption(hRightMenu, MOUSE_BUTTON_RIGHT, button_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_RIGHT].threshold_ms);
+	AddCustomThresholdOption(hMiddleMenu, MOUSE_BUTTON_MIDDLE, button_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_MIDDLE].threshold_ms);
+	AddCustomThresholdOption(hX1Menu, MOUSE_BUTTON_X1, button_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_X1].threshold_ms);
+	AddCustomThresholdOption(hX2Menu, MOUSE_BUTTON_X2, button_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_X2].threshold_ms);
 
 	// Add custom threshold option for wheel
-	AddCustomThresholdOption(hWheelMenu, MOUSE_BUTTON_WHEEL, WHEEL_THRESHOLDS, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_WHEEL].threshold_ms);
+	AddCustomThresholdOption(hWheelMenu, MOUSE_BUTTON_WHEEL, wheel_thresholds, BUTTON_THRESHOLD_COUNT, configs[MOUSE_BUTTON_WHEEL].threshold_ms);
 
 	// Add toggle and separator to each submenu
 	InsertMenu(hLeftMenu, 0, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);

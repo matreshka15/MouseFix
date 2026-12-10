@@ -39,7 +39,6 @@ typedef struct
 	long y;
 	bool is_injected;
 	int32_t data;
-	uintptr_t extra_info;
 } MouseEvent;
 
 // Mouse hook callback function type
@@ -52,7 +51,6 @@ typedef struct
 	MouseHookCallback callback;
 	void *user_data;
 	const TimeManager *time_manager;
-	bool installed;
 } MouseHookManager;
 
 // Initialize mouse hook manager

@@ -36,7 +36,6 @@ static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lPara
 				event.x = pdata->pt.x;
 				event.y = pdata->pt.y;
 				event.is_injected = (pdata->flags & LLMHF_INJECTED) || (pdata->flags & LLMHF_LOWER_IL_INJECTED);
-				event.extra_info = (uintptr_t)pdata->dwExtraInfo;
 
 				LRESULT result = manager->callback(&event, manager->user_data);
 				if (result != 0)
@@ -57,7 +56,6 @@ bool mouse_hook_init(MouseHookManager *manager, MouseHookCallback callback, void
 	manager->callback = callback;
 	manager->user_data = user_data;
 	manager->time_manager = NULL;
-	manager->installed = false;
 	g_manager = manager;
 
 	return true;
@@ -73,7 +71,6 @@ bool mouse_hook_install(MouseHookManager *manager)
 	if (!manager->hook)
 		return false;
 
-	manager->installed = true;
 	return true;
 }
 
@@ -89,7 +86,6 @@ void mouse_hook_uninstall(MouseHookManager *manager)
 		manager->hook = NULL;
 	}
 
-	manager->installed = false;
 	g_manager = NULL;
 }
 

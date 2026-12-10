@@ -22,26 +22,26 @@
     Number of SKIP: lines expected on a restricted-account run.
 
 .NOTES
-    Task 11 locks the counts as of before Task 12. Task 12 adds one group of
-    six checks and must re-lock these constants; Task 14 uses the final
-    numbers. Do not "fix" the defaults from a Task 12 run without that task.
+    Task 12 re-locked the counts after adding one group of six checks; Task 14
+    uses these final numbers. The defaults are a full-account baseline, never a
+    snapshot of the currently running (possibly restricted) account.
 #>
 param(
-    [int]$ExpectedTests = 107,
-    [int]$ExpectedChecks = 600,
+    [int]$ExpectedTests = 108,
+    [int]$ExpectedChecks = 606,
     [int]$ExpectedSkips = 6
 )
 
 $ErrorActionPreference = "Stop"
 
-# --- count derivation (locked by Task 11) --------------------------------------
-# $ExpectedTests = 107 TEST() groups.
-# $ExpectedChecks = 576 restricted-account checks + 24 registry-fixture checks.
+# --- count derivation (re-locked by Task 12) -----------------------------------
+# $ExpectedTests = 108 TEST() groups.
+# $ExpectedChecks = 582 restricted-account checks + 24 registry-fixture checks.
 #   Each of the six registry fixtures contributes 3 CHECKs plus one
 #   REGISTRY_FIXTURE_OK CHECK = 4 x 6 = 24 checks, which cannot run when the
-#   sandbox denies HKCU writes. The restricted form is therefore 600 - 24 = 576
-#   checks with exactly 6 SKIP: lines; a full-account run is 600 checks,
-#   skips = 0. Task 12 adds 6 checks and must change both constants.
+#   sandbox denies HKCU writes. The restricted form is therefore 606 - 24 = 582
+#   checks with exactly 6 SKIP: lines; a full-account run is 606 checks,
+#   skips = 0.
 $RegistryFixtureChecks = 24
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -116,7 +116,9 @@ if ($testExit -ne 0) {
     $failureReasons.Add("test_smart_drag_new.exe exited with code $testExit") | Out-Null
 }
 
-$failedLines = @($output | Where-Object { $_ -match 'FAIL:' -or $_ -match 'failed\)' })
+# findstr semantics were case-sensitive: "FAIL:" and "failed)" never match a
+# lowercase message, so keep the comparison case-sensitive here.
+$failedLines = @($output | Where-Object { $_ -cmatch 'FAIL:' -or $_ -cmatch 'failed\)' })
 if ($failedLines.Count -gt 0) {
     $failureReasons.Add("output contains $($failedLines.Count) FAIL line(s), first: $($failedLines[0].Trim())") | Out-Null
 }
@@ -155,7 +157,7 @@ if ($skips -eq 0) {
 elseif ($skips -eq $ExpectedSkips) {
     $restrictedExpected = $ExpectedChecks - $RegistryFixtureChecks
     if ($checks -ne $restrictedExpected) {
-        $failureReasons.Add("restricted-account checks=$checks, expected $restrictedExpected (skips=$skips)") | Out-Null
+        $failureReasons.Add("restricted-account checks=$checks, expected $restrictedExpected (= $ExpectedChecks - $RegistryFixtureChecks) (skips=$skips)") | Out-Null
     }
 }
 else {
