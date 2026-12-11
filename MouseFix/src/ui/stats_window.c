@@ -192,7 +192,7 @@ static void stats_show_control(HWND control, bool visible)
 }
 
 /* The reset button width is measured, not derived from the spec's 96 DPI
-   number, so the English "Reset this session" fits at every DPI. */
+   number, so the English "Reset session stats" fits at every DPI. */
 static int stats_reset_button_width(const StatsWindowState *state)
 {
     int width = ui_theme_measure_text(state->button_font, loc_str(LOC_STATS_RESET));

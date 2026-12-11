@@ -1,4 +1,5 @@
 ﻿#include "localization.h"
+#include "contact_info.h"
 #include <windows.h>
 #include <stdbool.h>
 #include <strsafe.h>
@@ -45,7 +46,7 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"Side 1",
     L"Side 2",
     L"Wheel",
-    L"© 2026 CodingTech",
+    L"© 2026 CodingTech · " MOUSEFIX_SUPPORT_EMAIL,
     L"Email feedback",
     L"Could not open the link.",
     L"Trial: %d days left · Buy full version",
@@ -73,7 +74,7 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"Portable",
     L"Copy diagnostics",
     L"Buy in store",
-    L"Diagnostics copied to clipboard",
+    L"Diagnostics copied to clipboard.",
     L"Copy failed. Try again.",
     L"Cumulative blocked: %s…",
     L"Blocking statistics",
@@ -139,7 +140,7 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"侧键 1",
     L"侧键 2",
     L"滚轮",
-    L"© 2026 CodingTech",
+    L"© 2026 CodingTech · " MOUSEFIX_SUPPORT_EMAIL,
     L"邮件反馈",
     L"无法打开链接。",
     L"试用还剩 %d 天 · 购买完整版",
@@ -166,8 +167,8 @@ static const wchar_t *const STRINGS_ZH[LOC_COUNT] = {
     L"便携版",
     L"复制诊断信息",
     L"前往购买",
-    L"诊断信息已复制到剪贴板",
-    L"复制失败，请重试",
+    L"诊断信息已复制到剪贴板。",
+    L"复制失败，请重试。",
     L"累计拦截 %s 次…",
     L"拦截统计",
     L"本次运行被拦截的事件",

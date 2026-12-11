@@ -16,6 +16,7 @@
 #include "../src/core/input_target.h"
 #include "../src/ui/shell_worker.h"
 #include "../src/ui/ui_format.h"
+#include "../src/utils/contact_info.h"
 
 typedef struct
 {
@@ -865,9 +866,9 @@ int main(void)
             {LOC_ABOUT_CHANNEL_PORTABLE, "LOC_ABOUT_CHANNEL_PORTABLE", L"Portable", L"便携版"},
             {LOC_ABOUT_COPY_DIAG, "LOC_ABOUT_COPY_DIAG", L"Copy diagnostics", L"复制诊断信息"},
             {LOC_ABOUT_OPEN_STORE, "LOC_ABOUT_OPEN_STORE", L"Buy in store", L"前往购买"},
-            {LOC_ABOUT_COPY_DONE, "LOC_ABOUT_COPY_DONE", L"Diagnostics copied to clipboard",
-             L"诊断信息已复制到剪贴板"},
-            {LOC_ABOUT_COPY_FAILED, "LOC_ABOUT_COPY_FAILED", L"Copy failed. Try again.", L"复制失败，请重试"},
+            {LOC_ABOUT_COPY_DONE, "LOC_ABOUT_COPY_DONE", L"Diagnostics copied to clipboard.",
+             L"诊断信息已复制到剪贴板。"},
+            {LOC_ABOUT_COPY_FAILED, "LOC_ABOUT_COPY_FAILED", L"Copy failed. Try again.", L"复制失败，请重试。"},
             {LOC_STATS_MENU_FMT, "LOC_STATS_MENU_FMT", L"Cumulative blocked: %s…",
              L"累计拦截 %s 次…"},
             {LOC_STATS_TITLE, "LOC_STATS_TITLE", L"Blocking statistics", L"拦截统计"},
@@ -1067,12 +1068,36 @@ int main(void)
         loc_set_language(-1);
     }
 
-    TEST("About copyright credits CodingTech in both languages");
+    /* Copy spec §8: the copyright line names CodingTech and the shared support
+       email. The address is pinned separately so a drifted contact_info.h
+       cannot make the copyright and the mailto: URL agree on the wrong value. */
+    TEST("About copyright shows CodingTech and the support email in both languages");
+    {
+        CHECK(wcscmp(MOUSEFIX_SUPPORT_EMAIL, L"matreshka999@icloud.com") == 0,
+              "the shared support email constant pins the address");
+        loc_set_language(0);
+        CHECK(wcscmp(loc_str(LOC_ABOUT_COPYRIGHT),
+                     L"© 2026 CodingTech · " MOUSEFIX_SUPPORT_EMAIL) == 0,
+              "EN copyright");
+        loc_set_language(1);
+        CHECK(wcscmp(loc_str(LOC_ABOUT_COPYRIGHT),
+                     L"© 2026 CodingTech · " MOUSEFIX_SUPPORT_EMAIL) == 0,
+              "ZH copyright");
+        loc_set_language(-1);
+    }
+
+    /* The About button row asks loc_button_name() for its labels. -1 and
+       MOUSE_BUTTON_COUNT are the two out-of-range ends; both fall back to
+       Left, and a normal index still maps to its own label. */
+    TEST("loc_button_name falls back to Left for out-of-range indexes");
     {
         loc_set_language(0);
-        CHECK(wcscmp(loc_str(LOC_ABOUT_COPYRIGHT), L"© 2026 CodingTech") == 0, "EN copyright");
-        loc_set_language(1);
-        CHECK(wcscmp(loc_str(LOC_ABOUT_COPYRIGHT), L"© 2026 CodingTech") == 0, "ZH copyright");
+        CHECK(wcscmp(loc_button_name(-1), loc_str(LOC_BTN_LEFT)) == 0,
+              "-1 falls back to Left");
+        CHECK(wcscmp(loc_button_name(MOUSE_BUTTON_COUNT), loc_str(LOC_BTN_LEFT)) == 0,
+              "MOUSE_BUTTON_COUNT falls back to Left");
+        CHECK(wcscmp(loc_button_name(1), loc_str(LOC_BTN_RIGHT)) == 0,
+              "a valid index still maps to its own label");
         loc_set_language(-1);
     }
 
@@ -1197,14 +1222,19 @@ int main(void)
     TEST("ui_format_support_mail_url builds the feedback mail link");
     {
         wchar_t buf[160];
+        CHECK(wcscmp(MOUSEFIX_SUPPORT_EMAIL, L"matreshka999@icloud.com") == 0,
+              "the shared support email constant pins the address");
         CHECK(ui_format_support_mail_url(buf, ARRAYSIZE(buf), L"1.0.15") &&
-                  wcscmp(buf, L"mailto:matreshka999@icloud.com?subject=MouseFix%201.0.15%20feedback") == 0,
+                  wcscmp(buf, L"mailto:" MOUSEFIX_SUPPORT_EMAIL
+                              L"?subject=MouseFix%201.0.15%20feedback") == 0,
               "the version and fixed spaces are percent-encoded");
         CHECK(ui_format_support_mail_url(buf, ARRAYSIZE(buf), NULL) &&
-                  wcscmp(buf, L"mailto:matreshka999@icloud.com?subject=MouseFix%20feedback") == 0,
+                  wcscmp(buf, L"mailto:" MOUSEFIX_SUPPORT_EMAIL
+                              L"?subject=MouseFix%20feedback") == 0,
               "a NULL version omits the version token");
         CHECK(ui_format_support_mail_url(buf, ARRAYSIZE(buf), L"") &&
-                  wcscmp(buf, L"mailto:matreshka999@icloud.com?subject=MouseFix%20feedback") == 0,
+                  wcscmp(buf, L"mailto:" MOUSEFIX_SUPPORT_EMAIL
+                              L"?subject=MouseFix%20feedback") == 0,
               "an empty version omits the version token");
         CHECK(!ui_format_support_mail_url(NULL, ARRAYSIZE(buf), L"1.0.15"),
               "NULL out reports failure");
@@ -1951,7 +1981,7 @@ int main(void)
         debounce_set_smart_drag(&manager, MOUSE_BUTTON_LEFT, true);
     }
 
-    /* Test 35: Reset Statistics over several held releases sends one release
+    /* Test 35: Reset session stats over several held releases sends one release
        per button, in button order, and clears every counter. */
     TEST("Reset statistics flushes every held release");
     debounce_reset_statistics(&manager);
@@ -2007,7 +2037,7 @@ int main(void)
               "Out-of-range thresholds rejected");
     }
 
-    /* Test 38: Reset Statistics during a blocked bounce must keep swallowing
+    /* Test 38: Reset session stats during a blocked bounce must keep swallowing
        the pending up, otherwise the target sees a release for a press it was
        never given. */
     TEST("Reset during a blocked press keeps the up swallowed");
@@ -3740,7 +3770,7 @@ int main(void)
         m.use_test_time = true;
         m.test_time_us = 7000000;
 
-        /* Reset Statistics: the release is already queued, so no duplicate. */
+        /* Reset session stats: the release is already queued, so no duplicate. */
         m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
         m.buttons[MOUSE_BUTTON_LEFT].releaseQueued = true;
         m.buttons[MOUSE_BUTTON_LEFT].releaseQueuedTime = m.test_time_us;

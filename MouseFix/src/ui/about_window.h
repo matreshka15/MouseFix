@@ -27,7 +27,7 @@ typedef enum
 {
     ABOUT_ACTION_NONE = 0,
     ABOUT_ACTION_COPY_DIAGNOSTICS,
-    ABOUT_ACTION_REPORT_ISSUE,
+    ABOUT_ACTION_EMAIL_FEEDBACK,
     /* Only possible when AboutWindowInfo.show_store created the button. */
     ABOUT_ACTION_OPEN_STORE
 } AboutAction;

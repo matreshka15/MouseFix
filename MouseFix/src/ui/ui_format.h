@@ -39,7 +39,8 @@ bool ui_format_count(wchar_t *out, size_t cap, uint64_t value, const wchar_t *lo
 bool ui_format_percent(wchar_t *out, size_t cap, uint32_t percent, const wchar_t *locale_name);
 
 /* Build the About window's feedback mailto: URL from the app version:
-   "mailto:matreshka999@icloud.com?subject=MouseFix%20<version>%20feedback".
+   "mailto:<support email>?subject=MouseFix%20<version>%20feedback", where
+   the address comes from MOUSEFIX_SUPPORT_EMAIL (src/utils/contact_info.h).
    A NULL or empty version omits the version token, so the subject becomes
    "MouseFix%20feedback". The address and subject are fixed English (Spec
    D11) and the version is only ever "major.minor.patch", so no other

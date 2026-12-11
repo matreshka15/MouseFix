@@ -20,7 +20,7 @@
    window, so there is deliberately no Cancel button to give IDCANCEL to. */
 #define ID_ABOUT_ICON 2000
 #define ID_ABOUT_COPY 2001
-#define ID_ABOUT_ISSUES 2002
+#define ID_ABOUT_EMAIL_FEEDBACK 2002
 #define ID_ABOUT_STORE 2003
 
 typedef struct
@@ -196,7 +196,7 @@ static bool about_create_children(AboutWindowState *state, HINSTANCE instance)
 										0, 0, 0, 0, hwnd, (HMENU)ID_ABOUT_COPY, instance, NULL);
 	state->buttons[1] = CreateWindowExW(0, L"BUTTON", loc_str(LOC_ABOUT_EMAIL_FEEDBACK),
 										WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-										0, 0, 0, 0, hwnd, (HMENU)ID_ABOUT_ISSUES, instance, NULL);
+										0, 0, 0, 0, hwnd, (HMENU)ID_ABOUT_EMAIL_FEEDBACK, instance, NULL);
 	/* Tab order is copy -> issues -> store. The store button exists only for
 	   AboutWindowInfo.show_store (trial/expired), so a full/unknown license has
 	   a two-button row and can never return ABOUT_ACTION_OPEN_STORE; buttons[2]
@@ -301,8 +301,8 @@ static LRESULT CALLBACK AboutWindowProc(HWND hwnd, UINT message, WPARAM wParam, 
 			state->action = ABOUT_ACTION_COPY_DIAGNOSTICS;
 			DestroyWindow(hwnd);
 			return 0;
-		case ID_ABOUT_ISSUES:
-			state->action = ABOUT_ACTION_REPORT_ISSUE;
+		case ID_ABOUT_EMAIL_FEEDBACK:
+			state->action = ABOUT_ACTION_EMAIL_FEEDBACK;
 			DestroyWindow(hwnd);
 			return 0;
 		case ID_ABOUT_STORE:

@@ -51,7 +51,7 @@ bool context_menu_filtering_available(StoreLicenseState state)
 	return state != STORE_LICENSE_EXPIRED;
 }
 
-// The ids whose handlers change filtering behaviour. Reset Statistics, About,
+// The ids whose handlers change filtering behaviour. Reset session stats, About,
 // Trial Buy and Exit stay usable when filtering pauses.
 bool context_menu_is_filtering_command(UINT id)
 {

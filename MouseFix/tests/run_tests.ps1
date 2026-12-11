@@ -27,27 +27,30 @@
     re-locked them again after the email-URL, two/three-button About layout
     and session-label checks, and the 1.0.15 copy/i18n pass re-locked them
     once more after the copy-spec table, the all-LocId invariant test and the
-    zero/negative-day trial test. The defaults are a full-account baseline,
-    never a snapshot of the currently running (possibly restricted) account.
+    zero/negative-day trial test. Task 5 of the same pass re-locked them after
+    the shared support email pins and the loc_button_name out-of-range test.
+    The defaults are a full-account baseline, never a snapshot of the
+    currently running (possibly restricted) account.
 #>
 param(
-    [int]$ExpectedTests = 133,
-    [int]$ExpectedChecks = 1234,
+    [int]$ExpectedTests = 134,
+    [int]$ExpectedChecks = 1239,
     [int]$ExpectedSkips = 6
 )
 
 $ErrorActionPreference = "Stop"
 
 # --- count derivation (re-locked by the 1.0.15 copy/i18n pass) ------------------
-# $ExpectedTests = 133 TEST() groups: the UI-polish baseline of 130 plus the
+# $ExpectedTests = 134 TEST() groups: the UI-polish baseline of 130 plus the
 #   copy-spec table, the all-LocId invariant test and the zero/negative-day
-#   trial test added by the copy/i18n pass.
-# $ExpectedChecks = 1210 restricted-account checks + 24 registry-fixture checks.
+#   trial test added by the copy/i18n pass, plus the loc_button_name
+#   out-of-range test added by Task 5.
+# $ExpectedChecks = 1215 restricted-account checks + 24 registry-fixture checks.
 #   The 5 registry TEST() groups contribute 18 fixture-body CHECKs in total,
 #   and the 6 skipped SKIP: lines each add one REGISTRY_FIXTURE_OK CHECK, so
 #   the fixtures cost 18 + 6 = 24 checks that cannot run when the sandbox
-#   denies HKCU writes. The restricted form is therefore 1234 - 24 = 1210
-#   checks with exactly 6 SKIP: lines; a full-account run is 1234 checks,
+#   denies HKCU writes. The restricted form is therefore 1239 - 24 = 1215
+#   checks with exactly 6 SKIP: lines; a full-account run is 1239 checks,
 #   skips = 0.
 $RegistryFixtureChecks = 24
 
@@ -163,7 +166,7 @@ if ($skips -eq 0) {
 }
 elseif ($skips -eq $ExpectedSkips) {
     # A negative-gate value at or below the fixture cost cannot describe the
-    # restricted form (1210 = ExpectedChecks - 24): report the requested value
+    # restricted form (1215 = ExpectedChecks - 24): report the requested value
     # as-is instead of a meaningless negative expectation.
     if ($ExpectedChecks -le $RegistryFixtureChecks) {
         $failureReasons.Add("restricted-account checks=$checks, expected $ExpectedChecks (skips=${skips}: restricted form not applicable)") | Out-Null

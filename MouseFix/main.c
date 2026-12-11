@@ -81,7 +81,7 @@ typedef struct
 	StoreLicenseInfo license;
 	StoreQueryWatch license_watch;  // the startup query, pending until answered or timed out
 	HANDLE license_thread;
-	uint64_t cumulative_blocks;    // filtered clicks, survives "Reset Statistics"
+	uint64_t cumulative_blocks;    // filtered clicks, survives "Reset session stats"
 	uint64_t last_seen_blocks;     // debouncer total at the last sample
 	bool review_prompted;          // persisted, shown once ever
 	bool review_shown_this_run;    // guard against a double prompt in one run
@@ -1774,7 +1774,7 @@ static void ShowAboutDialog(void)
 	case ABOUT_ACTION_COPY_DIAGNOSTICS:
 		CopyDiagnosticsText();
 		break;
-	case ABOUT_ACTION_REPORT_ISSUE:
+	case ABOUT_ACTION_EMAIL_FEEDBACK:
 	{
 		wchar_t url[128];
 		if (ui_format_support_mail_url(url, ARRAYSIZE(url), version))

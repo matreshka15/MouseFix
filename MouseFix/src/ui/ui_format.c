@@ -7,6 +7,7 @@
 #include <strsafe.h>
 
 #include "../core/debouncer.h"
+#include "../utils/contact_info.h"
 #include "../utils/localization.h"
 
 /* The one list separator the UI uses (Spec §11.6). */
@@ -142,7 +143,7 @@ bool ui_format_percent(wchar_t *out, size_t cap, uint32_t percent, const wchar_t
 /* Fixed-English feedback destination (Spec D11): the version token and the
    fixed spaces are percent-encoded; the version itself is only
    "major.minor.patch" and never needs escaping. */
-#define UI_SUPPORT_MAIL_PREFIX L"mailto:matreshka999@icloud.com?subject=MouseFix"
+#define UI_SUPPORT_MAIL_PREFIX L"mailto:" MOUSEFIX_SUPPORT_EMAIL L"?subject=MouseFix"
 
 bool ui_format_support_mail_url(wchar_t *out, size_t cap, const wchar_t *version)
 {
