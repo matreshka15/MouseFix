@@ -81,7 +81,7 @@ Every mouse ages differently, so left, right, middle, X1, X2, and the wheel each
 
 Since 1.0.9, drag/long-press protection (Smart Drag) can be switched on or off per button. By default it's on for the left button only. If a gesture tool starts a program when a button is released, turn drag/long-press protection off for that button; the delayed release can keep the launched window from taking the foreground.
 
-When the foreground app runs as administrator, MouseFix lets the drag release through. Windows does not allow a normal-integrity process to inject input into a higher-integrity window, and holding that release would leave the button stuck. Click and wheel filtering still work.
+When the foreground app runs as administrator, MouseFix lets the drag/long-press release through. Windows does not allow a normal-integrity process to inject input into a higher-integrity window, and holding that release would leave the button stuck. Click and wheel filtering still work.
 
 <img src="assets/presets-en.jpg" alt="MouseFix threshold presets" width="100%">
 
@@ -97,7 +97,7 @@ Start with one of the three presets. If the double-clicks stop, you're done. Rai
 
 **The double-clicks came back.** Security software can block the low-level mouse hook. Check whether MouseFix was quarantined or silently blocked, allow it, and start it again; MouseFix does not fight for the hook.
 
-**The foreground window runs as administrator.** A normal-integrity process cannot inject input into a higher-integrity window, so MouseFix passes the drag release through there. Click and wheel filtering still work.
+**The foreground window runs as administrator.** A normal-integrity process cannot inject input into a higher-integrity window, so MouseFix passes the drag/long-press release through there. Click and wheel filtering still work.
 
 **Where are the logs?** Release builds contain no logging code. Debug builds report through the debugger output; read it with DebugView or Visual Studio.
 
@@ -115,7 +115,7 @@ The interface is English and Simplified Chinese, following the Windows display l
 
 ## Privacy
 
-MouseFix collects no telemetry and stores no mouse events. Settings, the statistics and the cumulative blocked count stay on your PC. The tray menu opens the statistics window, which shows Blocked this session and Cumulative blocked; **Reset session stats** clears only this session and keeps the cumulative total. Since 1.0.15 the cumulative count also includes drag/long-press protection, so it can grow faster after an upgrade than it did before.
+MouseFix collects no telemetry and stores no mouse events. Settings and the cumulative blocked count are stored locally on your PC. This-session statistics live in memory and are cleared when MouseFix exits. The tray menu opens the statistics window, which shows Blocked this session and Cumulative blocked; **Reset session stats** clears only this session and keeps the cumulative total. Since 1.0.15 the cumulative count also includes drag/long-press protection, so it can grow faster after an upgrade than it did before.
 
 The app reads the Windows Store license once when it starts; there are no runtime re-checks. Buying in the Store does not take effect while MouseFix is running, so restart it to resume filtering. That system API may use the network, but it does not carry mouse data. A browser or mail app opens only when you choose a Store or email link. In the About window, **Buy in store** appears only while the license is trial or expired.
 
