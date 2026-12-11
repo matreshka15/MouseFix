@@ -825,11 +825,19 @@ bool stats_window_focus_existing(void)
 void stats_window_refresh_if_open(const StatsSnapshot *snapshot)
 {
     HWND hwnd;
+    DWORD process_id = 0;
 
     if (!snapshot)
         return;
     hwnd = FindWindowW(STATS_WINDOW_CLASS_NAME, NULL);
     if (!hwnd)
+        return;
+    /* FindWindowW searches the desktop, and a second MouseFix instance can be
+       running with the same window class. Never hand a stack snapshot pointer
+       to a window this process does not own; the same-process lookup the modal
+       loop needs is unchanged. */
+    GetWindowThreadProcessId(hwnd, &process_id);
+    if (process_id != GetCurrentProcessId())
         return;
     /* Same thread: the window's modal loop still dispatches this, so the new
        snapshot is rendered before the tray command returns. */

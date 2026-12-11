@@ -36,13 +36,29 @@
 /* A worker waits at most 5 s for its window; the main thread waits a little
    longer for the worker once the modal loop returns. BM_CLICK delivers its
    synthetic button messages asynchronously, so the reset callback gets its own
-   short budget. The watchdog budget is generous: the three scenes normally
-   finish in well under a second. */
+   short budget. The watchdog budget must outlast the slowest legitimate failing
+   run (a window that never appears costs the 5 s wait in each of the three
+   scenes, and a stuck worker adds its join) so TIMEOUT never preempts a real
+   FAIL summary; the normal scenes finish in well under a second. */
 #define WINDOW_WAIT_MS 5000
 #define WORKER_JOIN_MS 6000
 #define RESET_WAIT_MS 2000
-#define WATCHDOG_MS 20000
+#define WATCHDOG_MS 30000
 #define POLL_MS 10
+
+/* Statistics layout geometry from ui_geometry.h, at the 96-DPI reference. The
+   1.0.15 truncation fix (Spec §11.9) needs the usable width of a type
+   description: it sits at x=40 while the right-aligned percentage column
+   starts at W-24-100=346, so at 96 DPI the text gets 346-8-40=298 px. The smoke
+   duplicates these numbers on purpose (it links no layout header) and derives
+   the budget from the controls' actual rects, not from this arithmetic. */
+#define STATS_TYPE_ROWS 3
+#define STATS_DESC_LEFT 40
+#define STATS_PERCENT_LEFT 346
+#define STATS_ROW_TOP 136
+#define STATS_ROW_STEP 46
+#define STATS_DESC_TOP_OFFSET 18
+#define STATS_DESC_PERCENT_GAP 8
 
 static int g_checks;
 static int g_failures;
@@ -276,6 +292,121 @@ static void check_dpi_roundtrip(HWND hwnd, const char *label, int width_at_96,
     check(IsWindow(hwnd) != FALSE, name);
 }
 
+typedef struct
+{
+    HWND parent;
+    UINT dpi;
+    HWND desc[STATS_TYPE_ROWS];
+    RECT desc_rect[STATS_TYPE_ROWS];
+    HWND percent[STATS_TYPE_ROWS];
+    RECT percent_rect[STATS_TYPE_ROWS];
+} TypeRowProbe;
+
+/* Find the three type-description STATICs and the three percentage STATICs by
+   their documented client rects. Both live in the same y band per row (the
+   layout places the description at x=40 and the percentage right-aligned in
+   the W-124..W-24 column, i.e. x=346..446 at 96 DPI). Rect matching keeps the
+   guard independent of the display language and of the copy under test. */
+static BOOL CALLBACK probe_type_rows_proc(HWND child, LPARAM lparam)
+{
+    TypeRowProbe *probe = (TypeRowProbe *)lparam;
+    wchar_t class_name[64];
+    RECT rect;
+
+    class_name[0] = L'\0';
+    if (GetClassNameW(child, class_name, ARRAYSIZE(class_name)) <= 0 ||
+        _wcsicmp(class_name, L"Static") != 0)
+        return TRUE;
+    if (!GetWindowRect(child, &rect))
+        return TRUE;
+    MapWindowPoints(NULL, probe->parent, (POINT *)&rect, 2);
+
+    for (int i = 0; i < STATS_TYPE_ROWS; i++)
+    {
+        int desc_left = MulDiv(STATS_DESC_LEFT, (int)probe->dpi, 96);
+        int percent_left = MulDiv(STATS_PERCENT_LEFT, (int)probe->dpi, 96);
+        int row_top = MulDiv(STATS_ROW_TOP + i * STATS_ROW_STEP + STATS_DESC_TOP_OFFSET,
+                             (int)probe->dpi, 96);
+
+        if (rect.left == desc_left && rect.top == row_top && rect.bottom > rect.top)
+        {
+            probe->desc[i] = child;
+            probe->desc_rect[i] = rect;
+        }
+        if (rect.left == percent_left && rect.top == row_top && rect.bottom > rect.top)
+        {
+            probe->percent[i] = child;
+            probe->percent_rect[i] = rect;
+        }
+    }
+    return TRUE;
+}
+
+/* Pixel width of a STATIC's current text in its own WM_GETFONT font: the same
+   GDI extent the layout has to fit inside the description column. */
+static int measure_static_text(HWND control)
+{
+    wchar_t text[128];
+    HFONT font;
+    HDC hdc;
+    HGDIOBJ previous;
+    SIZE size;
+    int width = 0;
+
+    if (!control)
+        return 0;
+    if (GetWindowTextW(control, text, ARRAYSIZE(text)) <= 0)
+        return 0;
+    font = (HFONT)SendMessageW(control, WM_GETFONT, 0, 0);
+    hdc = GetDC(control);
+    if (!hdc)
+        return 0;
+    previous = NULL;
+    if (font)
+    {
+        previous = SelectObject(hdc, font);
+        if (previous == NULL || previous == HGDI_ERROR)
+            previous = NULL;
+    }
+    if (GetTextExtentPoint32W(hdc, text, (int)wcslen(text), &size))
+        width = (int)size.cx;
+    if (previous)
+        SelectObject(hdc, previous);
+    ReleaseDC(control, hdc);
+    return width;
+}
+
+/* Spec §11.9 truncation guard (C1): each type description is an opaque STATIC
+   wide enough to run under the right-aligned percentage column, so the layout
+   cannot clip it at the column edge. Assert the measured text width fits the
+   real gap between the description's left edge and the percentage's left edge
+   minus 8 px. This fails if the previous long copy (388 px at 96 DPI) returns. */
+static void check_type_description_widths(HWND hwnd, UINT dpi)
+{
+    static const char *const row_names[STATS_TYPE_ROWS] = {"bounce", "drag", "wheel"};
+    TypeRowProbe probe;
+    char name[200];
+
+    ZeroMemory(&probe, sizeof(probe));
+    probe.parent = hwnd;
+    probe.dpi = dpi;
+    EnumChildWindows(hwnd, probe_type_rows_proc, (LPARAM)&probe);
+
+    for (int i = 0; i < STATS_TYPE_ROWS; i++)
+    {
+        int width = measure_static_text(probe.desc[i]);
+        int available = (int)probe.percent_rect[i].left -
+                        MulDiv(STATS_DESC_PERCENT_GAP, (int)dpi, 96) -
+                        (int)probe.desc_rect[i].left;
+
+        snprintf(name, sizeof(name),
+                 "Stats: %s description fits the percent column (%d <= %d px at %u DPI)",
+                 row_names[i], width, available, dpi);
+        check(probe.desc[i] != NULL && probe.percent[i] != NULL &&
+              width > 0 && available > 0 && width <= available, name);
+    }
+}
+
 static DWORD WINAPI about_store_worker(LPVOID unused)
 {
     HWND hwnd;
@@ -315,6 +446,9 @@ static DWORD WINAPI about_plain_worker(LPVOID unused)
 {
     HWND hwnd;
     int buttons;
+    UINT dpi;
+    RECT client;
+    char name[160];
 
     (void)unused;
 
@@ -332,6 +466,16 @@ static DWORD WINAPI about_plain_worker(LPVOID unused)
           "About (show_store=false): store control id 2003 absent");
     buttons = count_child_buttons(hwnd);
     check(buttons == 2, "About (show_store=false): exactly two BUTTON children");
+
+    /* D4: the non-trial About client is 460x188, not the trial 460x214. The
+       store scene covers the 214 layout through its DPI roundtrip; this pins
+       the plain 188 variant at the window's own DPI. */
+    dpi = window_dpi(hwnd);
+    GetClientRect(hwnd, &client);
+    snprintf(name, sizeof(name),
+             "About (show_store=false): client size is 460x188 at %u DPI", dpi);
+    check(client.right == MulDiv(460, (int)dpi, 96) &&
+          client.bottom == MulDiv(188, (int)dpi, 96), name);
 
     PostMessageW(hwnd, WM_CLOSE, 0, 0);
     return 0;
@@ -398,7 +542,9 @@ static DWORD WINAPI stats_worker(LPVOID unused)
     bool refresh_safe;
     RECT empty_client;
     RECT client;
+    RECT button_rect;
     StatsSnapshot changed;
+    StatsSnapshot empty_snapshot;
     char name[200];
 
     (void)unused;
@@ -431,10 +577,10 @@ static DWORD WINAPI stats_worker(LPVOID unused)
        its layout rect to zero, and BM_CLICK needs a client rect to hit-test its
        synthetic click. Refresh the open window with a non-empty snapshot (the
        same path the tray Reset command uses), which must switch it to the full
-       layout in place. stats_window_refresh_if_open() does its own unfiltered
-       FindWindowW and the product API is not changed in this task, so verify
-       that lookup resolves to this process's window before calling it: the
-       smoke must never hand a stack snapshot pointer to a foreign instance. */
+       layout in place. The product API now ignores a window it does not own
+       (the PID guard in stats_window_refresh_if_open), but keep the smoke's own
+       lookup check: the stack snapshot may only be handed to this process's
+       window, and the check still proves FindWindowW resolves to it. */
     lookup = FindWindowW(STATS_WINDOW_CLASS, NULL);
     refresh_safe = window_belongs_to_this_process(lookup) && lookup == hwnd;
     check(refresh_safe, "Stats: refresh lookup resolves to this process's window");
@@ -458,6 +604,11 @@ static DWORD WINAPI stats_worker(LPVOID unused)
           client.bottom != empty_height &&
           (client.bottom == full_height_a || client.bottom == full_height_b), name);
 
+    /* C1: the three type descriptions are visible in the full state; the text
+       must fit beside the right-aligned percentage column. Runs before the DPI
+       roundtrip so the natural window DPI is the reference. */
+    check_type_description_widths(hwnd, dpi);
+
     button = FindWindowExW(hwnd, NULL, L"BUTTON", NULL);
     check(button != NULL && window_belongs_to_this_process(button),
           "Stats: reset button exists after refresh");
@@ -474,6 +625,25 @@ static DWORD WINAPI stats_worker(LPVOID unused)
     /* The reset callback keeps the window in the full state, so the DPI checks
        use the full layout height (406, or 424 with a wrapped key-source line). */
     check_dpi_roundtrip(hwnd, "Stats", 470, 406, 424);
+
+    /* D7 full->empty direction, the tray-reset direction that was missing: send
+       a zero snapshot in place and require the compact layout back. Force 96 DPI
+       first so the expected client size is the exact 470x166 reference; the
+       check_dpi_roundtrip above leaves the synthetic layout at 144. */
+    send_dpi_change(hwnd, 96);
+    ZeroMemory(&empty_snapshot, sizeof(empty_snapshot));
+    stats_window_refresh_if_open(&empty_snapshot);
+    GetClientRect(hwnd, &client);
+    check(client.right == 470 && client.bottom == 166,
+          "Stats: refresh back to empty restores the compact 470x166 client at 96 DPI");
+    button = FindWindowExW(hwnd, NULL, L"BUTTON", NULL);
+    ZeroMemory(&button_rect, sizeof(button_rect));
+    if (button)
+        GetWindowRect(button, &button_rect);
+    check(button != NULL &&
+          (IsWindowVisible(button) == FALSE ||
+           (button_rect.right == button_rect.left && button_rect.bottom == button_rect.top)),
+          "Stats: reset button hidden or collapsed after refresh to empty");
 
     PostMessageW(hwnd, WM_CLOSE, 0, 0);
     return 0;

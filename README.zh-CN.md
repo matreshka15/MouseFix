@@ -58,7 +58,7 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 <summary>从源码编译</summary>
 
 1. 用 Visual Studio 2022 打开 `MouseFix/MouseFix.sln`。
-2. 选 `Release`，编 `x64` 或 `ARM64`。MouseFix 只有 64 位，不再提供 x86 版本；也可以跑 `build_release.bat x64 ARM64`，一次编出两个架构。
+2. 选 `Release`，编 `x64` 或 `ARM64`。MouseFix 只有 64 位，不再提供 x86 版本；也可以跑不带参数的 `build_release.bat`，一次编出两个架构。
 3. 把 `add_to_startup.ps1` 放到 exe 同目录，运行一次：
    `powershell -ExecutionPolicy Bypass -File .\add_to_startup.ps1 -Path .\MouseFix-x64.exe`
    想取消时运行 `.\add_to_startup.ps1 -Remove`；默认用 Startup 文件夹，也可以用 `-Method Registry` 写当前用户的 Run 项。
@@ -111,7 +111,7 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 
 MouseFix 不收集遥测，也不保存鼠标事件。设置和累计拦截次数只留在本机。从 1.0.15 起，累计拦截次数也包含拖拽/长按保护，因此升级后可能比之前增长得更快。
 
-MouseFix 只在启动时读一次 Windows 商店许可证，运行期间不再复查。在商店购买后，需要重启 MouseFix 才会恢复过滤。这个系统接口可能联网，但不会带走鼠标数据。只有你主动打开商店、GitHub 或邮件链接时，程序才会启动对应应用。
+MouseFix 只在启动时读一次 Windows 商店许可证，运行期间不再复查。在商店购买后，需要重启 MouseFix 才会恢复过滤。这个系统接口可能联网，但不会带走鼠标数据。只有你主动打开商店或邮件链接时，程序才会启动对应应用。
 
 Release 版本不包含日志代码。
 

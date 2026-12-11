@@ -58,7 +58,7 @@ Both columns come from the same codebase, and the Store build is compiled from t
 <summary>Build from source</summary>
 
 1. Open `MouseFix/MouseFix.sln` in Visual Studio 2022.
-2. Build `Release` for `x64` or `ARM64`. MouseFix is 64-bit only, so there is no x86 release; `build_release.bat x64 ARM64` builds both architectures.
+2. Build `Release` for `x64` or `ARM64`. MouseFix is 64-bit only, so there is no x86 release; run `build_release.bat` with no arguments to build both architectures.
 3. Put `add_to_startup.ps1` next to the exe and run it once:
    `powershell -ExecutionPolicy Bypass -File .\add_to_startup.ps1 -Path .\MouseFix-x64.exe`
    Undo it with `.\add_to_startup.ps1 -Remove`; the default is a Startup folder shortcut, and `-Method Registry` writes the current user's Run entry.
@@ -113,7 +113,7 @@ The source stays open regardless, and you're welcome to build it yourself.
 
 MouseFix collects no telemetry and stores no mouse events. Settings and the cumulative blocked count stay on your PC. Since 1.0.15 the cumulative count also includes drag / long-press protection, so it can grow faster after an upgrade than it did before.
 
-The app reads the Windows Store license once when it starts; there are no runtime re-checks. Buying in the Store does not take effect while MouseFix is running, so restart it to resume filtering. That system API may use the network, but it does not carry mouse data. A browser or mail app opens only when you choose a Store, GitHub or email link.
+The app reads the Windows Store license once when it starts; there are no runtime re-checks. Buying in the Store does not take effect while MouseFix is running, so restart it to resume filtering. That system API may use the network, but it does not carry mouse data. A browser or mail app opens only when you choose a Store or email link.
 
 Release builds contain no logging code.
 
