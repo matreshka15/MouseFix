@@ -139,6 +139,29 @@ bool ui_format_percent(wchar_t *out, size_t cap, uint32_t percent, const wchar_t
     return true;
 }
 
+/* Fixed-English feedback destination (Spec D11): the version token and the
+   fixed spaces are percent-encoded; the version itself is only
+   "major.minor.patch" and never needs escaping. */
+#define UI_SUPPORT_MAIL_PREFIX L"mailto:matreshka999@icloud.com?subject=MouseFix"
+
+bool ui_format_support_mail_url(wchar_t *out, size_t cap, const wchar_t *version)
+{
+    if (!out || cap == 0)
+        return false;
+
+    out[0] = L'\0';
+
+    HRESULT result;
+    if (version && version[0] != L'\0')
+        result = StringCchPrintfW(out, cap, UI_SUPPORT_MAIL_PREFIX L"%%20%s%%20feedback", version);
+    else
+        result = StringCchCopyW(out, cap, UI_SUPPORT_MAIL_PREFIX L"%20feedback");
+
+    if (FAILED(result))
+        return fail_with_empty(out, cap);
+    return true;
+}
+
 void ui_compute_shares(const uint32_t *parts, int count, uint32_t *out_percent)
 {
     if (!out_percent || count <= 0)

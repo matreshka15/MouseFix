@@ -774,17 +774,21 @@ int main(void)
             {LOC_STATS_SESSION_LABEL, "LOC_STATS_SESSION_LABEL", L"Mis-clicks blocked this session",
              L"本次运行拦截的误操作"},
             {LOC_STATS_CUMULATIVE_FMT, "LOC_STATS_CUMULATIVE_FMT", L"%s in total", L"累计 %s 次"},
-            {LOC_STATS_WHY, "LOC_STATS_WHY", L"What was blocked", L"为什么被拦下"},
+            {LOC_STATS_WHY, "LOC_STATS_WHY", L"This session · why blocked",
+             L"本次运行 · 为什么被拦下"},
             {LOC_STATS_TYPE_BOUNCE, "LOC_STATS_TYPE_BOUNCE", L"Double-click bounce", L"误双击"},
             {LOC_STATS_TYPE_BOUNCE_DESC, "LOC_STATS_TYPE_BOUNCE_DESC", L"One click reported as two",
              L"一次点击被识别成两次"},
-            {LOC_STATS_TYPE_DRAG, "LOC_STATS_TYPE_DRAG", L"Drag misfire", L"拖拽误触"},
-            {LOC_STATS_TYPE_DRAG_DESC, "LOC_STATS_TYPE_DRAG_DESC", L"An early release was caught",
-             L"拖拽中意外松开，被自动接住"},
+            {LOC_STATS_TYPE_DRAG, "LOC_STATS_TYPE_DRAG", L"Drag / long-press guard",
+             L"拖拽/长按保护"},
+            {LOC_STATS_TYPE_DRAG_DESC, "LOC_STATS_TYPE_DRAG_DESC",
+             L"A release during a held press (>200ms) or a drag is protected and replayed",
+             L"按住左键超过 200ms 或拖动后松手，会保护这次松手并回放"},
             {LOC_STATS_TYPE_WHEEL, "LOC_STATS_TYPE_WHEEL", L"Wheel jitter", L"滚轮倒跳"},
             {LOC_STATS_TYPE_WHEEL_DESC, "LOC_STATS_TYPE_WHEEL_DESC",
              L"A reversed wheel step was corrected", L"滚轮回跳一格，被自动修正"},
-            {LOC_STATS_KEYS, "LOC_STATS_KEYS", L"By button", L"按键来源"},
+            {LOC_STATS_KEYS, "LOC_STATS_KEYS", L"This session · by button",
+             L"本次运行 · 按键来源"},
             {LOC_STATS_RESET, "LOC_STATS_RESET", L"Reset this session", L"重置本次统计"},
             {LOC_STATS_RESET_NOTE, "LOC_STATS_RESET_NOTE", L"Totals are kept", L"累计数字不受影响"},
             {LOC_STATS_EMPTY, "LOC_STATS_EMPTY", L"No data yet", L"暂无数据"},
@@ -882,9 +886,11 @@ int main(void)
               wcscmp(buf, L"1.234.567") == 0,
               "de-DE groups 1234567 as 1.234.567");
         CHECK(wcscmp(buf, L"1,234,567") != 0, "de-DE output is not the en-US comma form");
-        CHECK(ui_format_percent(buf, ARRAYSIZE(buf), 65, L"de-DE") &&
-              wcscmp(buf, L"65%") == 0,
-              "de-DE percent keeps the symbol after the dot-grouped number");
+        /* D3 bounds the percent claim: the helper appends the locale
+           percent symbol with no spacing, which matches the zh/en UI
+           convention only. Other locales' placement (for example de-DE
+           writes "65 %") is not promised, so no de-DE percent
+           assertion pins that assumption. */
         CHECK(!ui_format_count(buf, 4, 1234, L"en-US"), "too small buffer fails");
         CHECK(buf[0] == L'\0', "a failed count leaves an empty string");
 
@@ -895,6 +901,33 @@ int main(void)
             wchar_t tiny[2];
             CHECK(!ui_format_percent(tiny, ARRAYSIZE(tiny), 65, L"en-US"), "percent needs room for its symbol");
             CHECK(tiny[0] == L'\0', "a failed percent leaves an empty string");
+        }
+    }
+
+    /* D11: the About feedback button opens the system mail composer. The
+       helper is pure, so the exact URL and every failure mode are pinned. */
+    TEST("ui_format_support_mail_url builds the feedback mail link");
+    {
+        wchar_t buf[160];
+        CHECK(ui_format_support_mail_url(buf, ARRAYSIZE(buf), L"1.0.15") &&
+                  wcscmp(buf, L"mailto:matreshka999@icloud.com?subject=MouseFix%201.0.15%20feedback") == 0,
+              "the version and fixed spaces are percent-encoded");
+        CHECK(ui_format_support_mail_url(buf, ARRAYSIZE(buf), NULL) &&
+                  wcscmp(buf, L"mailto:matreshka999@icloud.com?subject=MouseFix%20feedback") == 0,
+              "a NULL version omits the version token");
+        CHECK(ui_format_support_mail_url(buf, ARRAYSIZE(buf), L"") &&
+                  wcscmp(buf, L"mailto:matreshka999@icloud.com?subject=MouseFix%20feedback") == 0,
+              "an empty version omits the version token");
+        CHECK(!ui_format_support_mail_url(NULL, ARRAYSIZE(buf), L"1.0.15"),
+              "NULL out reports failure");
+        CHECK(!ui_format_support_mail_url(buf, 0, L"1.0.15"),
+              "zero capacity reports failure");
+        {
+            wchar_t tiny[8];
+            wmemset(tiny, L'x', ARRAYSIZE(tiny));
+            CHECK(!ui_format_support_mail_url(tiny, ARRAYSIZE(tiny), L"1.0.15"),
+                  "a buffer too small reports failure");
+            CHECK(tiny[0] == L'\0', "a failed mail URL leaves an empty string");
         }
     }
 

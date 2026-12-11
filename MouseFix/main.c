@@ -146,7 +146,6 @@ static AppState g_app = {0};
 #define STORE_PAGE_URL L"https://apps.microsoft.com/detail/9PD5WFXK17TT"
 #define TRIAL_PURCHASE_URL L"ms-windows-store://pdp/?ProductId=9PD5WFXK17TT"
 #define REVIEW_URL L"ms-windows-store://review/?ProductId=9PD5WFXK17TT"
-#define SUPPORT_ISSUES_URL L"https://github.com/matreshka15/MouseFix/issues"
 #define LICENSE_STARTUP_QUERY_TIMEOUT_MS 15000
 
 // Balloon identity: the worker posts the tag back with the result so only a
@@ -1759,8 +1758,14 @@ static void ShowAboutDialog(void)
 		CopyDiagnosticsText();
 		break;
 	case ABOUT_ACTION_REPORT_ISSUE:
-		RequestOpenUrl(SUPPORT_ISSUES_URL);
+	{
+		wchar_t url[128];
+		if (ui_format_support_mail_url(url, ARRAYSIZE(url), version))
+			RequestOpenUrl(url);
+		else
+			ShowErrorMessageBox(loc_str(LOC_LINK_OPEN_FAILED));
 		break;
+	}
 	case ABOUT_ACTION_OPEN_STORE:
 		RequestOpenUrl(STORE_PAGE_URL);
 		break;

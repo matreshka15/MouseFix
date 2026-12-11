@@ -38,6 +38,15 @@ bool ui_format_count(wchar_t *out, size_t cap, uint64_t value, const wchar_t *lo
    to "%"). Returns false and clears out when the result does not fit. */
 bool ui_format_percent(wchar_t *out, size_t cap, uint32_t percent, const wchar_t *locale_name);
 
+/* Build the About window's feedback mailto: URL from the app version:
+   "mailto:matreshka999@icloud.com?subject=MouseFix%20<version>%20feedback".
+   A NULL or empty version omits the version token, so the subject becomes
+   "MouseFix%20feedback". The address and subject are fixed English (Spec
+   D11) and the version is only ever "major.minor.patch", so no other
+   escaping is needed. Returns false and clears out when the URL does not
+   fit. */
+bool ui_format_support_mail_url(wchar_t *out, size_t cap, const wchar_t *version);
+
 /* Split 100 percentage points across parts by largest remainder: floor first,
    then hand out the leftover points by descending remainder and ascending
    index. A non-zero total always sums to 100. The supported count is 1..8
