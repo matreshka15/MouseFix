@@ -163,7 +163,7 @@ if ($skips -eq 0) {
 }
 elseif ($skips -eq $ExpectedSkips) {
     # A negative-gate value at or below the fixture cost cannot describe the
-    # restricted form (839 = ExpectedChecks - 24): report the requested value
+    # restricted form (1210 = ExpectedChecks - 24): report the requested value
     # as-is instead of a meaningless negative expectation.
     if ($ExpectedChecks -le $RegistryFixtureChecks) {
         $failureReasons.Add("restricted-account checks=$checks, expected $ExpectedChecks (skips=${skips}: restricted form not applicable)") | Out-Null
