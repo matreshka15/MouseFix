@@ -111,7 +111,7 @@ The source stays open regardless, and you're welcome to build it yourself.
 
 ## Privacy
 
-MouseFix collects no telemetry and stores no mouse events. Settings and the cumulative blocked count stay on your PC.
+MouseFix collects no telemetry and stores no mouse events. Settings and the cumulative blocked count stay on your PC. Since 1.0.15 the cumulative count also includes drag / long-press protection, so it can grow faster after an upgrade than it did before.
 
 The app reads the Windows Store license once when it starts; there are no runtime re-checks. Buying in the Store does not take effect while MouseFix is running, so restart it to resume filtering. That system API may use the network, but it does not carry mouse data. A browser or mail app opens only when you choose a Store, GitHub or email link.
 

@@ -4,25 +4,25 @@ MouseFix ships through the Microsoft Store. This file records what changed in th
 
 ## 1.0.15 — 2026-12-10
 
-- The tray menu's About entry now opens a compact native About window instead of a submenu. The window shows the version and channel (Microsoft Store or portable) plus the copyright, and offers Copy diagnostics, Report an issue and Open Store.
-- The tray menu's cumulative blocked count is now a clickable entry that opens a statistics window: session and cumulative totals, a breakdown per block type (double-click bounce, drag misfire, wheel jitter) with percentages, and a by-button breakdown. "Reset this session" clears the session counters, keeps the cumulative total and refreshes the open window; an empty session has its own layout.
+- The tray menu's About entry now opens a compact native About window instead of a submenu. The window shows the version and channel (Microsoft Store or portable) plus the copyright, and offers Copy diagnostics and Report an issue, plus Open Store while the license is trial or expired.
+- The tray menu's cumulative blocked count is now a clickable entry that opens a statistics window: session and cumulative totals, a breakdown per block type (double-click bounce, drag / long-press guard, wheel jitter) with percentages, and a by-button breakdown. "Reset this session" clears the session counters, keeps the cumulative total and refreshes the open window; an empty session has its own layout.
 - Smart Drag releases that are caught are now counted as drag blocks (until now only bounce and wheel blocks were counted).
 - Copyright now reads CodingTech, and the executable's Company metadata is CodingTech.
-- The About window is more compact: the footer divider, buttons and copyright now share one footer block, removing 20px of empty space, and the Open Store button appears only while the license is trial or expired.
+- The About window's footer divider, buttons and copyright now share one footer block, removing 20px of empty space.
 - Report an issue now opens a mail compose page addressed to matreshka999@icloud.com instead of the GitHub Issues page.
-- The statistics window names the drag type "Drag / long-press guard" and scopes both breakdown headings with "This session", so session counts cannot be read as totals.
+- Both statistics breakdown headings are scoped with "This session", so session counts cannot be read as totals.
 - The cumulative blocked count now includes drag/long-press protection, so after upgrading it can grow faster than before.
 - About and Stats are tool windows, so they no longer appear in the taskbar or Alt+Tab, and resetting the statistics from the tray refreshes an open stats window.
 
 中文
 
-- 托盘菜单的「关于」改为打开一个紧凑的原生关于窗口，不再展开二级菜单。窗口显示版本、渠道（Microsoft Store 版 / 便携版）与版权，并提供复制诊断信息、反馈问题、打开商店三项操作。
-- 托盘菜单的累计拦截数改为可点击项，点击打开统计窗口：本次运行与累计总数、按拦截类型（误双击 / 拖拽误触 / 滚轮倒跳）的占比、按按键来源的分布。「重置本次统计」只清本次计数、保留累计，并刷新已打开的窗口；本次无数据时使用单独的空态布局。
+- 托盘菜单的「关于」改为打开一个紧凑的原生关于窗口，不再展开二级菜单。窗口显示版本、渠道（Microsoft Store 版 / 便携版）与版权，并提供复制诊断信息、反馈问题，以及仅在试用中或试用过期时出现的打开商店。
+- 托盘菜单的累计拦截数改为可点击项，点击打开统计窗口：本次运行与累计总数、按拦截类型（误双击 / 拖拽/长按保护 / 滚轮倒跳）的占比、按按键来源的分布。「重置本次统计」只清本次计数、保留累计，并刷新已打开的窗口；本次无数据时使用单独的空态布局。
 - 被 Smart Drag 接住的松开现在按拖拽类型计入统计（此前只统计误双击与滚轮倒跳）。
 - 版权信息改为 CodingTech，可执行文件的公司元数据为 CodingTech。
-- 关于窗口更紧凑：页脚分隔线、按钮与版权收进同一块页脚区域，去掉多余的 20px 空白；「打开商店」按钮只在试用中或试用过期时出现。
+- 关于窗口的页脚分隔线、按钮与版权收进同一块页脚区域，去掉多余的 20px 空白。
 - 「反馈问题」改为打开邮件写信页，收件人为 matreshka999@icloud.com，不再跳转 GitHub Issues。
-- 统计窗口把拖拽类型改称「拖拽/长按保护」，两个分类标题都加上「本次运行」限定，避免本次数字被读成累计。
+- 统计窗口两个分类标题都加上「本次运行」限定，避免本次数字被读成累计。
 - 累计拦截从 1.0.15 起包含拖拽/长按保护，升级后累计数字可能比之前涨得更快。
 - 关于与统计窗口改为工具窗口，不再出现在任务栏和 Alt+Tab 中；从托盘清零统计会刷新已经打开的统计窗口。
 
