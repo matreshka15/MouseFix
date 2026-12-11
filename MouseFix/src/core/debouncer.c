@@ -49,13 +49,15 @@ uint64_t debounce_get_timestamp(DebounceManager *manager)
 {
     if (manager && manager->use_test_time)
         return manager->test_time_us;
-    if (manager && manager->qpc_available)
-    {
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return time_manager_ticks_to_us((uint64_t)now.QuadPart, (uint64_t)manager->qpc_frequency);
-    }
+    if (manager && manager->time_source)
+        return time_manager_get_current_time(manager->time_source);
     return GetTickCount64() * 1000;
+}
+
+void debounce_set_time_source(DebounceManager *manager, const TimeManager *time_source)
+{
+    if (manager)
+        manager->time_source = time_source;
 }
 
 static uint64_t timestamp_to_ms(uint64_t timestamp)
@@ -532,10 +534,6 @@ bool debounce_init(DebounceManager *manager)
         manager->buttons[i].smartDragEnabled = (i == MOUSE_BUTTON_LEFT);
     }
 
-    LARGE_INTEGER freq;
-    manager->qpc_available = QueryPerformanceFrequency(&freq) != 0;
-    manager->qpc_frequency = manager->qpc_available ? freq.QuadPart : 0;
-
     InitializeCriticalSection(&manager->cs);
     manager->cs_ready = true;
 
@@ -629,6 +627,7 @@ void debounce_cleanup(DebounceManager *manager)
     if (!manager)
         return;
 
+    HANDLE thread = manager->inject_thread;
     bool thread_stopped = debounce_stop(manager, 0);
 
     /* If the worker did not stop, it may still be inside SendInput and will
@@ -636,6 +635,18 @@ void debounce_cleanup(DebounceManager *manager)
        resource alive; the process exit will reclaim them. */
     if (!thread_stopped)
         return;
+
+    /* A worker that exited after main's stop timed out may still have had
+       held buttons. The hook is already uninstalled whenever this path
+       matters, so a direct flush is safe before the event and locks below
+       are freed; the normal shutdown path already flushed, and its second
+       stop returns before this branch because inject_thread is NULL. */
+    if (thread)
+        debounce_flush_all_ups(manager);
+
+    /* Teardown: nothing runs the release timer any more, so a deferred
+       recovery retry can never happen. */
+    manager->recoveryPending = false;
 
     if (manager->inject_event)
     {
@@ -692,14 +703,28 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
             return false;
         }
 
+        /* A reversal inside the threshold is blocked once. After that the
+           latch is spent, so the next notch in the new direction, or a step
+           back to the original one, reaches the target. */
         if (data->wheelDirection != 0 && data->wheelDirection != direction_sign)
         {
             uint64_t elapsed_time = event->timestamp - data->previousTime;
-            if (timestamp_to_ms(elapsed_time) <= data->thresholdMs)
+            if (timestamp_to_ms(elapsed_time) <= data->thresholdMs &&
+                !data->wheelReversalLatched)
             {
                 data->blocks++;
+                manager->type_blocks[DEBOUNCE_BLOCK_WHEEL]++;
+                data->wheelReversalLatched = true;
                 should_block = true;
             }
+            else
+            {
+                data->wheelReversalLatched = false;
+            }
+        }
+        else
+        {
+            data->wheelReversalLatched = false;
         }
 
         data->wheelDirection = direction_sign;
@@ -720,6 +745,7 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
                 {
                     data->state = BTN_STATE_BLOCKED;
                     data->blocks++;
+                    manager->type_blocks[DEBOUNCE_BLOCK_BOUNCE]++;
                     should_block = true;
                 }
                 else
@@ -736,16 +762,18 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
                    physical press reported twice. Swallow the duplicate but
                    keep PRESSED so the real up still reaches the app. */
                 data->blocks++;
+                manager->type_blocks[DEBOUNCE_BLOCK_BOUNCE]++;
                 should_block = true;
                 break;
 
             case BTN_STATE_CONFIRMING:
-                if (data->releaseWasDrag)
+                if (data->releaseWasDrag && !data->releaseQueued)
                 {
-                    /* A bounce press during a real drag: swallow this whole
-                       press and stay in the drag. Keep the original press
-                       point and time so the drag is not broken, and replay
-                       nothing. */
+                    /* Bounce press during a real drag: swallow the whole
+                       press, keep the drag. Keep the original press point
+                       and time so the drag is not broken, and replay
+                       nothing. Once the held-back release is queued the drag
+                       is ending, so a press must be replayed after it. */
                     data->state = BTN_STATE_PRESSED;
                     should_block = true;
                 }
@@ -821,6 +849,11 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
                         data->state = BTN_STATE_CONFIRMING;
                         data->confirmStartTime = now;
                         data->releaseWasDrag = movedPastThreshold;
+                        /* Catching the release is a blocked event too: it is
+                           withheld from the target until the confirm window
+                           ends. Attribute it to DRAG once per held release. */
+                        data->blocks++;
+                        manager->type_blocks[DEBOUNCE_BLOCK_DRAG]++;
                         should_block = true;
                     }
                     else
@@ -892,6 +925,11 @@ void debounce_check_deferred_releases(DebounceManager *manager)
 {
     if (!manager || !manager->cs_ready)
         return;
+
+    /* A recovery batch the inject queue refused earlier is retried here, on
+       the timer tick, instead of at the moment the desktop came back. */
+    if (manager->recoveryPending)
+        (void)debounce_recover_from_lost_input(manager);
 
     INPUT inputs[MOUSE_BUTTON_COUNT] = {0};
     MouseButton buttons[MOUSE_BUTTON_COUNT];
@@ -997,14 +1035,18 @@ void debounce_check_deferred_releases(DebounceManager *manager)
    secure desktop or never arrives. The state machine would keep the
    button held, and the target may too. Queue one up for every button the
    state machine still holds and reset its state. An extra up for a button
-   that is already up produces no window message, so the batch is safe. */
-void debounce_recover_from_lost_input(DebounceManager *manager)
+   that is already up produces no window message, so the batch is safe.
+   The queue can be full (a hung or slow injector worker): the batch is then
+   reported as deferred, the state is kept exactly as it was, and the
+   release timer retries until the worker drains the queue. */
+bool debounce_recover_from_lost_input(DebounceManager *manager)
 {
     if (!manager || !manager->cs_ready)
-        return;
+        return true;
 
     INPUT inputs[MOUSE_BUTTON_COUNT];
     MouseButton buttons[MOUSE_BUTTON_COUNT];
+    bool recovered[MOUSE_BUTTON_COUNT] = {false};
     int count = 0;
 
     EnterCriticalSection(&manager->cs);
@@ -1014,38 +1056,53 @@ void debounce_recover_from_lost_input(DebounceManager *manager)
         if (data->state == BTN_STATE_IDLE && !data->upGated && !data->replayInflight &&
             !data->releaseQueued)
             continue;
-
-        /* Only buttons have a release to queue; the wheel has no up event. */
         DWORD flags, mouse_data;
         if (get_button_up((MouseButton)i, &flags, &mouse_data))
         {
             fill_mouse_input(&inputs[count], flags, mouse_data);
             buttons[count] = (MouseButton)i;
+            recovered[i] = true;
             count++;
-        }
-
-        /* A queued release loses its gate: the recovery up below covers it,
-           and an extra up for an already-up button produces no message. Bump
-           the generation so its in-flight confirmation cannot clear a newer
-           gate later. */
-        data->state = BTN_STATE_IDLE;
-        data->releaseWasDrag = false;
-        data->wheelDirection = 0;
-        data->replayInflight = false;
-        data->upGated = false;
-        if (data->releaseQueued)
-        {
-            data->releaseQueued = false;
-            data->releaseSerial++;
         }
     }
 
     /* Queue the batch while the button lock is held. enqueue_inputs writes
-       all entries or none, so a full queue cannot split the recovery. The
-       state is reset already, above: a button the state machine can no
-       longer see released must not stay held even if the queue refused it. */
-    debounce_enqueue_inputs(manager, inputs, buttons, count, NULL, NULL);
+       all entries or none, so a full queue cannot split the recovery. Only
+       after the whole batch is queued is the state reset: a button the state
+       machine can no longer see released must not stay held, but a refused
+       batch leaves the state untouched so the retry still knows what it owes
+       the target. */
+    bool queued = debounce_enqueue_inputs(manager, inputs, buttons, count, NULL, NULL);
+    if (queued)
+    {
+        for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+        {
+            ButtonDebounceData *data = &manager->buttons[i];
+            data->state = BTN_STATE_IDLE;
+            data->releaseWasDrag = false;
+            /* A button that was not in the batch was never held, so its
+               wheel reversal baseline is live filtering state: leave it. */
+            if (recovered[i])
+            {
+                data->wheelDirection = 0;
+                data->wheelReversalLatched = false;
+            }
+            data->replayInflight = false;
+            data->upGated = false;
+            if (data->releaseQueued)
+            {
+                data->releaseQueued = false;
+                data->releaseSerial++;
+            }
+        }
+        manager->recoveryPending = false;
+    }
+    else
+    {
+        manager->recoveryPending = true;
+    }
     LeaveCriticalSection(&manager->cs);
+    return queued;
 }
 
 void debounce_set_threshold(DebounceManager *manager, MouseButton button, uint32_t threshold_ms, uint32_t min_threshold_ms, uint32_t max_threshold_ms)
@@ -1191,6 +1248,7 @@ void debounce_set_monitored(DebounceManager *manager, MouseButton button, bool m
             data->state = BTN_STATE_IDLE;
             data->releaseWasDrag = false;
             data->wheelDirection = 0;
+            data->wheelReversalLatched = false;
             data->replayInflight = false;
             data->upGated = false;
             if (data->releaseQueued)
@@ -1218,6 +1276,8 @@ bool debounce_has_pending_releases(DebounceManager *manager)
 
     EnterCriticalSection(&manager->cs);
     bool pending = false;
+    if (manager->recoveryPending)
+        pending = true;
     for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
     {
         /* releaseQueued counts as pending: the queued up is still owed to the
@@ -1267,6 +1327,17 @@ uint32_t debounce_get_total_blocks(DebounceManager *manager)
         total += manager->buttons[i].blocks;
     LeaveCriticalSection(&manager->cs);
     return total;
+}
+
+uint32_t debounce_get_type_blocks(DebounceManager *manager, DebounceBlockType type)
+{
+    if (!manager || !manager->cs_ready || type < 0 || type >= DEBOUNCE_BLOCK_TYPE_COUNT)
+        return 0;
+
+    EnterCriticalSection(&manager->cs);
+    uint32_t blocks = manager->type_blocks[type];
+    LeaveCriticalSection(&manager->cs);
+    return blocks;
 }
 
 /* Injection batches the queue had to drop. Diagnostic only: the shutdown log
@@ -1377,6 +1448,7 @@ void debounce_reset_statistics(DebounceManager *manager)
             manager->buttons[i].state = BTN_STATE_IDLE;
         manager->buttons[i].releaseWasDrag = false;
         manager->buttons[i].wheelDirection = 0;
+        manager->buttons[i].wheelReversalLatched = false;
         manager->buttons[i].replayInflight = false;
         manager->buttons[i].upGated = false;
         if (manager->buttons[i].releaseQueued)
@@ -1387,5 +1459,8 @@ void debounce_reset_statistics(DebounceManager *manager)
             manager->buttons[i].releaseSerial++;
         }
     }
+    /* The type counters mirror the per-button counters, so they are cleared
+       with them. Cumulative history lives outside the debouncer. */
+    memset(manager->type_blocks, 0, sizeof(manager->type_blocks));
     LeaveCriticalSection(&manager->cs);
 }

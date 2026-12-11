@@ -4,6 +4,8 @@
 #define WM_NOTIFYICON (WM_USER + 1)
 #define WM_MOUSEFIX_SHOW (WM_USER + 2)
 #define WM_MOUSEFIX_LICENSE (WM_USER + 3)
+// Shell worker result: wParam = ShellJobKind, lParam = ok | (tag << 8)
+#define WM_MOUSEFIX_SHELL_RESULT (WM_USER + 4)
 #define IDM_EXIT (WM_USER + 10)
 #define IDM_TOGGLE_ENABLE (WM_USER + 11)
 #define IDM_RESET_STATS (WM_USER + 12)
@@ -29,9 +31,7 @@
 // Per-button Smart Drag menu IDs: base + button index.
 #define IDM_SMART_DRAG_BASE (WM_USER + 50)
 
-// About menu IDs
-#define IDM_ABOUT_VERSION (WM_USER + 42)
-#define IDM_ABOUT_OPEN_STORE (WM_USER + 43)
+// About and statistics menu IDs
+#define IDM_ABOUT_DIALOG (WM_USER + 60)
+#define IDM_OPEN_STATS (WM_USER + 61)
 #define IDM_TRIAL_BUY (WM_USER + 44)
-#define IDM_HELP_ISSUES (WM_USER + 45)
-#define IDM_HELP_EMAIL (WM_USER + 46)

@@ -1,17 +1,22 @@
-#include <stdio.h>
+﻿#include <stdio.h>
 #include <assert.h>
 #include <strsafe.h>
 #include "../src/core/debouncer.h"
 #include "../src/core/settings_migration.h"
-#include "../src/utils/review_prompt.h"
 #include "../src/utils/review_gate.h"
 #include "../src/ui/ui_geometry.h"
+#include "../src/ui/about_window.h"
 #include "../src/ui/tray_icon.h"
+#include "../menu_ids.h"
 #include "../src/ui/context_menu.h"
 #include "../src/utils/localization.h"
 #include "../src/utils/store_license.h"
+#include "../src/utils/counter_accumulator.h"
 #include "../src/utils/settings_store.h"
 #include "../src/core/input_target.h"
+#include "../src/ui/shell_worker.h"
+#include "../src/ui/ui_format.h"
+#include "../src/utils/contact_info.h"
 
 typedef struct
 {
@@ -64,6 +69,13 @@ static bool deny_injection(LONG x, LONG y)
     return false;
 }
 
+static uint64_t g_fake_target_now_ms = 0;
+
+static uint64_t fake_target_now_ms(void)
+{
+    return g_fake_target_now_ms;
+}
+
 /* Signalled by slow_worker when it is about to exit, so the lifecycle test
    waits for the exit instead of sleeping for a guessed duration. */
 static HANDLE g_slow_worker_done = NULL;
@@ -105,6 +117,55 @@ static void clear_queue(DebounceManager *manager)
     manager->inject_count = 0;
 }
 
+/* Records the jobs a shell worker executor runs, in execution order. */
+typedef struct
+{
+    ShellJob jobs[16];
+    int count;
+} FakeExecutor;
+
+static void fake_executor(void *context, const ShellJob *job)
+{
+    FakeExecutor *fake = (FakeExecutor *)context;
+    if (fake->count < (int)(sizeof(fake->jobs) / sizeof(fake->jobs[0])))
+        fake->jobs[fake->count] = *job;
+    fake->count++;
+}
+
+static void blocking_executor(void *context, const ShellJob *job)
+{
+    (void)job;
+    WaitForSingleObject((HANDLE)context, INFINITE);
+}
+
+/* Records jobs, signals when the first one starts, and holds every job until
+   the gate opens: lets a test observe the worker mid-batch. */
+typedef struct
+{
+    FakeExecutor fake;
+    HANDLE entered;
+    HANDLE gate;
+} GatedExecutor;
+
+static void gated_executor(void *context, const ShellJob *job)
+{
+    GatedExecutor *gated = (GatedExecutor *)context;
+    if (gated->fake.count < (int)(sizeof(gated->fake.jobs) / sizeof(gated->fake.jobs[0])))
+        gated->fake.jobs[gated->fake.count] = *job;
+    gated->fake.count++;
+    if (gated->fake.count == 1)
+        SetEvent(gated->entered);
+    WaitForSingleObject(gated->gate, INFINITE);
+}
+
+static ShellJob make_shell_job(ShellJobKind kind)
+{
+    ShellJob job;
+    memset(&job, 0, sizeof(job));
+    job.kind = kind;
+    return job;
+}
+
 #define TEST(name) \
     do { printf("\n[TEST] %s\n", name); test_count++; } while(0)
 
@@ -131,6 +192,104 @@ static void clear_queue(DebounceManager *manager)
             CHECK((status) == ERROR_SUCCESS, (msg));                      \
         }                                                                 \
     } while (0)
+
+/* Copy the ordered conversion-specifier signature out of a printf-style
+   format string. The localization test compares the arguments an English UI
+   string consumes with the ones its Chinese counterpart consumes without
+   comparing the prose, so "%s (%d–%d ms)" and "输入%s的阈值（%d–%d 毫秒）："
+   both become "s|d|d|". Flags, width/precision and length modifiers are folded
+   into the token, so a future edit cannot hide a mismatch behind a different
+   spelling of the same argument. */
+static void append_signature_token(wchar_t *out, size_t cap, size_t *used, const wchar_t *token)
+{
+    size_t i;
+    for (i = 0; token[i] != L'\0'; i++)
+    {
+        if (*used + 1 >= cap)
+        {
+            out[*used] = L'\0';
+            return;
+        }
+        out[*used] = token[i];
+        *used += 1;
+    }
+    if (*used + 1 >= cap)
+    {
+        out[*used] = L'\0';
+        return;
+    }
+    out[*used] = L'|';
+    *used += 1;
+    out[*used] = L'\0';
+}
+
+static void format_specifier_signature(const wchar_t *format, wchar_t *out, size_t cap)
+{
+    size_t used = 0;
+    const wchar_t *p;
+
+    if (!out || cap == 0)
+        return;
+    out[0] = L'\0';
+
+    for (p = format; *p != L'\0'; p++)
+    {
+        wchar_t length[4] = L"";
+        wchar_t token[8];
+        size_t n = 0;
+        size_t i;
+
+        if (*p != L'%')
+            continue;
+        p++;
+        if (*p == L'%')
+            continue; /* a literal percent consumes no vararg */
+        while (*p == L'-' || *p == L'+' || *p == L' ' || *p == L'#' || *p == L'0' ||
+               (*p >= L'0' && *p <= L'9') || *p == L'.' || *p == L'*')
+            p++;
+
+        if (p[0] == L'h' && p[1] == L'h')
+        {
+            length[0] = L'h';
+            length[1] = L'h';
+            p += 2;
+        }
+        else if (p[0] == L'l' && p[1] == L'l')
+        {
+            length[0] = L'l';
+            length[1] = L'l';
+            p += 2;
+        }
+        else if (p[0] == L'I' && p[1] == L'3' && p[2] == L'2')
+        {
+            length[0] = L'I';
+            length[1] = L'3';
+            length[2] = L'2';
+            p += 3;
+        }
+        else if (p[0] == L'I' && p[1] == L'6' && p[2] == L'4')
+        {
+            length[0] = L'I';
+            length[1] = L'6';
+            length[2] = L'4';
+            p += 3;
+        }
+        else if (p[0] == L'h' || p[0] == L'l' || p[0] == L'I' || p[0] == L'z' ||
+                 p[0] == L't' || p[0] == L'j' || p[0] == L'L' || p[0] == L'q')
+        {
+            length[0] = p[0];
+            p += 1;
+        }
+
+        if (*p == L'\0')
+            break;
+        for (i = 0; length[i] != L'\0' && n < ARRAYSIZE(token) - 2; i++)
+            token[n++] = length[i];
+        token[n++] = *p;
+        token[n] = L'\0';
+        append_signature_token(out, cap, &used, token);
+    }
+}
 
 int main(void)
 {
@@ -586,9 +745,31 @@ int main(void)
     {
         DebounceManager m;
         debounce_init(&m);
+        m.send_input = stub_send_capture;               /* never touch real input */
+        captured_count = 0;
         debounce_cleanup(&m);
         debounce_flush_all_ups(&m);
         CHECK(!debounce_has_pending_releases(&m), "has_pending false after cleanup");
+    }
+
+    /* A worker that exits between main's stop timeout and the cleanup's
+       second stop can still have held buttons: cleanup must flush them before
+       it frees the event/locks the flush path uses. */
+    TEST("Cleanup flushes held buttons after a late worker exit");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "cleanup flush init");
+        clear_queue(&m);
+        m.send_input = stub_send_capture;               /* never touch real input */
+        captured_count = 0;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
+
+        HANDLE gate = CreateEventW(NULL, TRUE, TRUE, NULL);  /* worker just exited */
+        m.inject_thread = gate;                              /* fake thread handle */
+        debounce_cleanup(&m);
+
+        CHECK(captured_count == MOUSE_BUTTON_COUNT - 1, "one UP per button is sent");
+        CHECK(m.inject_thread == NULL, "the stopped worker handle is closed");
     }
 
     /* The review prompt is deferred while any button is mid-gesture, so a
@@ -623,11 +804,27 @@ int main(void)
     CHECK(store_license_resolve(false, true, false) == STORE_LICENSE_UNKNOWN, "Failed query maps to UNKNOWN");
 
     /* Startup license query gives up after the timeout so a hung Store call
-       cannot keep the review prompt blocked forever. */
-    TEST("Startup license query times out");
-    CHECK(!store_license_startup_query_expired(14999, 0, 15000), "not expired before 15s");
-    CHECK(store_license_startup_query_expired(15000, 0, 15000), "expired at 15s");
-    CHECK(store_license_startup_query_expired(20000, 5000, 15000), "expired after 15s");
+       cannot keep the review prompt blocked forever. This is the same state
+       machine the production WM_TIMER case 3 uses. */
+    TEST("Startup license query watch gives up after 15s");
+    {
+        StoreQueryWatch watch = {false, 0};
+        store_query_watch_begin(&watch, 1000);
+        CHECK(!store_query_watch_should_give_up(&watch, 15999, 15000), "still waiting before 15s");
+        CHECK(store_query_watch_should_give_up(&watch, 16000, 15000), "gives up at 15s");
+        store_query_watch_end(&watch);
+        CHECK(!store_query_watch_should_give_up(&watch, 99000, 15000), "an answered query never gives up");
+        store_query_watch_begin(&watch, 5000);
+        CHECK(store_query_watch_should_give_up(&watch, 20000, 15000), "gives up relative to its own start");
+    }
+
+    TEST("Cumulative block accounting survives a statistics reset");
+    {
+        CHECK(cumulative_blocks_next(0, 0, 5) == 5, "fresh run counts five");
+        CHECK(cumulative_blocks_next(5, 5, 7) == 7, "only the new blocks are added");
+        CHECK(cumulative_blocks_next(7, 100, 3) == 7, "a statistics reset adds nothing");
+        CHECK(cumulative_blocks_next(7, 3, 6) == 10, "counting resumes after the reset baseline");
+    }
 
     /* The old 32-char buffer truncated the English trial label (37 chars
        before the terminator). Both languages must fit the 64-char buffer. */
@@ -649,6 +846,333 @@ int main(void)
         loc_set_language(-1);
     }
 
+    /* Copy spec §3.2/§3.3: every About/statistics string exists in both
+       languages with the agreed verbatim copy. Comparing the whole string, not
+       just non-emptiness, pins punctuation (U+2026 ellipsis, the " · "
+       separator) and the exact wording against future drift. */
+    TEST("About and statistics strings match the spec in both languages");
+    {
+        static const struct
+        {
+            LocId id;
+            const char *name;
+            const wchar_t *en;
+            const wchar_t *zh;
+        } expected[] = {
+            {LOC_ABOUT_MENU, "LOC_ABOUT_MENU", L"About MouseFix…", L"关于 MouseFix…"},
+            {LOC_ABOUT_WINDOW_TITLE, "LOC_ABOUT_WINDOW_TITLE", L"About MouseFix", L"关于 MouseFix"},
+            {LOC_ABOUT_VERSION_FMT, "LOC_ABOUT_VERSION_FMT", L"Version %s · %s", L"版本 %s · %s"},
+            {LOC_ABOUT_CHANNEL_STORE, "LOC_ABOUT_CHANNEL_STORE", L"Microsoft Store", L"Microsoft Store 版"},
+            {LOC_ABOUT_CHANNEL_PORTABLE, "LOC_ABOUT_CHANNEL_PORTABLE", L"Portable", L"便携版"},
+            {LOC_ABOUT_COPY_DIAG, "LOC_ABOUT_COPY_DIAG", L"Copy diagnostics", L"复制诊断信息"},
+            {LOC_ABOUT_OPEN_STORE, "LOC_ABOUT_OPEN_STORE", L"Buy in store", L"前往购买"},
+            {LOC_ABOUT_COPY_DONE, "LOC_ABOUT_COPY_DONE", L"Diagnostics copied to clipboard.",
+             L"诊断信息已复制到剪贴板。"},
+            {LOC_ABOUT_COPY_FAILED, "LOC_ABOUT_COPY_FAILED", L"Copy failed. Try again.", L"复制失败，请重试。"},
+            {LOC_STATS_MENU_FMT, "LOC_STATS_MENU_FMT", L"Cumulative blocked: %s…",
+             L"累计拦截 %s 次…"},
+            {LOC_STATS_TITLE, "LOC_STATS_TITLE", L"Blocking statistics", L"拦截统计"},
+            {LOC_STATS_SESSION_LABEL, "LOC_STATS_SESSION_LABEL", L"Blocked this session",
+             L"本次运行被拦截的事件"},
+            {LOC_STATS_CUMULATIVE_FMT, "LOC_STATS_CUMULATIVE_FMT", L"Cumulative blocked: %s",
+             L"累计拦截 %s 次"},
+            {LOC_STATS_WHY, "LOC_STATS_WHY", L"This session · why blocked",
+             L"本次运行 · 拦截原因"},
+            {LOC_STATS_TYPE_BOUNCE, "LOC_STATS_TYPE_BOUNCE", L"Accidental double-click", L"误双击"},
+            {LOC_STATS_TYPE_BOUNCE_DESC, "LOC_STATS_TYPE_BOUNCE_DESC", L"One click reported as two",
+             L"一次点击被识别成两次"},
+            {LOC_STATS_TYPE_DRAG, "LOC_STATS_TYPE_DRAG", L"Drag/long-press protection",
+             L"拖拽/长按保护"},
+            {LOC_STATS_TYPE_DRAG_DESC, "LOC_STATS_TYPE_DRAG_DESC",
+             L"A held press or drag delays the release",
+             L"长按或拖动会延迟松手"},
+            {LOC_STATS_TYPE_WHEEL, "LOC_STATS_TYPE_WHEEL", L"Wheel reversal", L"滚轮反向"},
+            {LOC_STATS_TYPE_WHEEL_DESC, "LOC_STATS_TYPE_WHEEL_DESC",
+             L"A reversed wheel step was corrected", L"滚轮反向一格，已被自动修正"},
+            {LOC_STATS_KEYS, "LOC_STATS_KEYS", L"This session · buttons and wheel",
+             L"本次运行 · 按键与滚轮"},
+            {LOC_STATS_RESET, "LOC_STATS_RESET", L"Reset session stats", L"重置本次统计"},
+            {LOC_STATS_RESET_NOTE, "LOC_STATS_RESET_NOTE", L"Cumulative total is kept", L"累计数字不受影响"},
+            {LOC_STATS_EMPTY, "LOC_STATS_EMPTY", L"No data yet", L"暂无数据"},
+            {LOC_TRIAL_DAY_LEFT_ONE, "LOC_TRIAL_DAY_LEFT_ONE", L"Trial: 1 day left · Buy full version",
+             L"试用还剩 1 天 · 购买完整版"},
+        };
+
+        for (int lang = 0; lang < 2; lang++)
+        {
+            loc_set_language(lang);
+            for (int i = 0; i < (int)(sizeof(expected) / sizeof(expected[0])); i++)
+            {
+                const wchar_t *want = lang == 0 ? expected[i].en : expected[i].zh;
+                char msg[96];
+                snprintf(msg, ARRAYSIZE(msg), "%s %s", expected[i].name, lang == 0 ? "EN" : "ZH");
+                CHECK(wcscmp(loc_str(expected[i].id), want) == 0, msg);
+            }
+        }
+        loc_set_language(-1);
+    }
+
+    /* Copy spec §3: every string touched by the copy pass, both languages,
+       verbatim. This table is the checklist for the pass (units and spacing,
+       sentence-case commands, stats vocabulary, trial/error copy). */
+    TEST("Copy spec §3 strings match verbatim in both languages");
+    {
+        static const struct
+        {
+            LocId id;
+            const char *name;
+            const wchar_t *en;
+            const wchar_t *zh;
+        } expected[] = {
+            /* §3.1 units, presets, thresholds */
+            {LOC_LEFT_FMT, "LOC_LEFT_FMT", L"Left (%d ms)", L"左键（%d 毫秒）"},
+            {LOC_RIGHT_FMT, "LOC_RIGHT_FMT", L"Right (%d ms)", L"右键（%d 毫秒）"},
+            {LOC_MIDDLE_FMT, "LOC_MIDDLE_FMT", L"Middle (%d ms)", L"中键（%d 毫秒）"},
+            {LOC_X1_FMT, "LOC_X1_FMT", L"Side 1 (%d ms)", L"侧键 1（%d 毫秒）"},
+            {LOC_X2_FMT, "LOC_X2_FMT", L"Side 2 (%d ms)", L"侧键 2（%d 毫秒）"},
+            {LOC_WHEEL_FMT, "LOC_WHEEL_FMT", L"Wheel (%d ms)", L"滚轮（%d 毫秒）"},
+            {LOC_PRESET_DEFAULT, "LOC_PRESET_DEFAULT", L"Default (50 ms)", L"默认（50 毫秒）"},
+            {LOC_PRESET_OFFICE, "LOC_PRESET_OFFICE", L"Office mode (60 ms)", L"办公模式（60 毫秒）"},
+            {LOC_PRESET_STRICT, "LOC_PRESET_STRICT", L"Strict mode (40 ms)", L"严格模式（40 毫秒）"},
+            {LOC_ENTER_THRESHOLD_FMT, "LOC_ENTER_THRESHOLD_FMT",
+             L"Enter threshold for %s (%d–%d ms):", L"输入%s的阈值（%d–%d 毫秒）："},
+            {LOC_INVALID_THRESHOLD, "LOC_INVALID_THRESHOLD",
+             L"Threshold must be between %d and %d ms.", L"阈值需要在 %d 到 %d 毫秒之间。"},
+            {LOC_THRESHOLD_VALUE_FMT, "LOC_THRESHOLD_VALUE_FMT", L"%d ms", L"%d 毫秒"},
+            /* §3.2 sentence-case commands */
+            {LOC_DISABLE_ALL, "LOC_DISABLE_ALL", L"Disable all", L"全部停用"},
+            {LOC_ENABLE_ALL, "LOC_ENABLE_ALL", L"Enable all", L"全部启用"},
+            {LOC_SMART_DRAG, "LOC_SMART_DRAG", L"Smart Drag protection", L"拖拽/长按保护"},
+            {LOC_RESET_STATS, "LOC_RESET_STATS", L"Reset session stats", L"重置本次统计"},
+            {LOC_SET_THRESHOLD, "LOC_SET_THRESHOLD", L"Set threshold", L"设置阈值"},
+            {LOC_ABOUT_OPEN_STORE, "LOC_ABOUT_OPEN_STORE", L"Buy in store", L"前往购买"},
+            {LOC_ABOUT_COPY_DIAG, "LOC_ABOUT_COPY_DIAG", L"Copy diagnostics", L"复制诊断信息"},
+            {LOC_ABOUT_EMAIL_FEEDBACK, "LOC_ABOUT_EMAIL_FEEDBACK", L"Email feedback", L"邮件反馈"},
+            /* §3.3 statistics */
+            {LOC_STATS_MENU_FMT, "LOC_STATS_MENU_FMT", L"Cumulative blocked: %s…",
+             L"累计拦截 %s 次…"},
+            {LOC_STATS_TITLE, "LOC_STATS_TITLE", L"Blocking statistics", L"拦截统计"},
+            {LOC_STATS_SESSION_LABEL, "LOC_STATS_SESSION_LABEL", L"Blocked this session",
+             L"本次运行被拦截的事件"},
+            {LOC_STATS_CUMULATIVE_FMT, "LOC_STATS_CUMULATIVE_FMT", L"Cumulative blocked: %s",
+             L"累计拦截 %s 次"},
+            {LOC_STATS_WHY, "LOC_STATS_WHY", L"This session · why blocked",
+             L"本次运行 · 拦截原因"},
+            {LOC_STATS_TYPE_BOUNCE, "LOC_STATS_TYPE_BOUNCE", L"Accidental double-click", L"误双击"},
+            {LOC_STATS_TYPE_BOUNCE_DESC, "LOC_STATS_TYPE_BOUNCE_DESC", L"One click reported as two",
+             L"一次点击被识别成两次"},
+            {LOC_STATS_TYPE_DRAG, "LOC_STATS_TYPE_DRAG", L"Drag/long-press protection",
+             L"拖拽/长按保护"},
+            {LOC_STATS_TYPE_DRAG_DESC, "LOC_STATS_TYPE_DRAG_DESC",
+             L"A held press or drag delays the release", L"长按或拖动会延迟松手"},
+            {LOC_STATS_TYPE_WHEEL, "LOC_STATS_TYPE_WHEEL", L"Wheel reversal", L"滚轮反向"},
+            {LOC_STATS_TYPE_WHEEL_DESC, "LOC_STATS_TYPE_WHEEL_DESC",
+             L"A reversed wheel step was corrected", L"滚轮反向一格，已被自动修正"},
+            {LOC_STATS_KEYS, "LOC_STATS_KEYS", L"This session · buttons and wheel",
+             L"本次运行 · 按键与滚轮"},
+            {LOC_STATS_RESET, "LOC_STATS_RESET", L"Reset session stats", L"重置本次统计"},
+            {LOC_STATS_RESET_NOTE, "LOC_STATS_RESET_NOTE", L"Cumulative total is kept",
+             L"累计数字不受影响"},
+            {LOC_STATS_EMPTY, "LOC_STATS_EMPTY", L"No data yet", L"暂无数据"},
+            /* §3.4 trial, tooltip, errors and old copy */
+            {LOC_TRIAL_ENDS_TODAY, "LOC_TRIAL_ENDS_TODAY",
+             L"Trial ends today · Buy full version", L"试用今天结束 · 购买完整版"},
+            {LOC_TRIAL_DAYS_LEFT, "LOC_TRIAL_DAYS_LEFT",
+             L"Trial: %d days left · Buy full version", L"试用还剩 %d 天 · 购买完整版"},
+            {LOC_TRIAL_DAY_LEFT_ONE, "LOC_TRIAL_DAY_LEFT_ONE",
+             L"Trial: 1 day left · Buy full version", L"试用还剩 1 天 · 购买完整版"},
+            {LOC_TOOLTIP, "LOC_TOOLTIP", L"MouseFix — click to configure",
+             L"MouseFix — 点一下查看设置"},
+            {LOC_FILTERING_PAUSED, "LOC_FILTERING_PAUSED",
+             L"Filtering paused — trial ended", L"试用已过期，过滤已暂停"},
+            {LOC_TOOLTIP_TRIAL_ENDED, "LOC_TOOLTIP_TRIAL_ENDED",
+             L"MouseFix — trial ended, click to buy", L"MouseFix — 试用已结束，点击购买"},
+            {LOC_ALREADY_RUNNING_TEXT, "LOC_ALREADY_RUNNING_TEXT",
+             L"MouseFix is already running. Click the tray icon to open its menu.",
+             L"MouseFix 已经在运行，点一下托盘图标打开菜单。"},
+            {LOC_LINK_OPEN_FAILED, "LOC_LINK_OPEN_FAILED", L"Could not open the link.",
+             L"无法打开链接。"},
+            {LOC_SETTINGS_SAVE_FAILED, "LOC_SETTINGS_SAVE_FAILED",
+             L"Couldn't save your settings. Your change works for now, but it may be lost "
+             L"when you restart MouseFix. Error code: %lu",
+             L"设置未能保存。本次调整现在生效，但重启 MouseFix 后可能丢失。错误码：%lu"},
+            {LOC_SETTINGS_READ_FAILED_TITLE, "LOC_SETTINGS_READ_FAILED_TITLE",
+             L"Some settings couldn't be read", L"部分设置无法读取"},
+            {LOC_TRIAL_EXPIRED_TEXT, "LOC_TRIAL_EXPIRED_TEXT",
+             L"Your trial has ended. Buy in the Microsoft Store, then restart MouseFix to "
+             L"resume filtering.",
+             L"试用已结束。在 Microsoft Store 购买后，重启 MouseFix 即可恢复过滤。"},
+            {LOC_REVIEW_TEXT, "LOC_REVIEW_TEXT",
+             L"If it has caught the accidental double-clicks, would you leave a Store review?",
+             L"如果它帮你拦截了误双击，愿意在商店留个评价吗？"},
+            {LOC_ERROR_TITLE, "LOC_ERROR_TITLE", L"Error", L"错误"},
+            {LOC_ERR_LOGGER_INIT, "LOC_ERR_LOGGER_INIT", L"Failed to initialize logger",
+             L"日志记录器初始化失败"},
+        };
+
+        for (int lang = 0; lang < 2; lang++)
+        {
+            loc_set_language(lang);
+            for (int i = 0; i < (int)(sizeof(expected) / sizeof(expected[0])); i++)
+            {
+                const wchar_t *want = lang == 0 ? expected[i].en : expected[i].zh;
+                char msg[96];
+                snprintf(msg, ARRAYSIZE(msg), "%s %s", expected[i].name, lang == 0 ? "EN" : "ZH");
+                CHECK(wcscmp(loc_str(expected[i].id), want) == 0, msg);
+            }
+        }
+        loc_set_language(-1);
+    }
+
+    /* Copy spec §3/§6: every LocId exists in both languages, never uses an
+       ASCII "..." where the UI convention is the U+2026 ellipsis, and consumes
+       the same printf arguments in the same order in both languages. The
+       per-id CHECKs name the table slot so a failure points at the id without
+       printing the whole table. */
+    TEST("Every localized string is non-empty and keeps the same format arguments");
+    {
+        wchar_t en_sig[64];
+        wchar_t zh_sig[64];
+
+        for (int id = 0; id < LOC_COUNT; id++)
+        {
+            const wchar_t *en;
+            const wchar_t *zh;
+            char msg[96];
+
+            loc_set_language(0);
+            en = loc_str((LocId)id);
+            loc_set_language(1);
+            zh = loc_str((LocId)id);
+
+            snprintf(msg, ARRAYSIZE(msg), "id %d (EN) is non-empty and has no ASCII ellipsis", id);
+            CHECK(en[0] != L'\0' && wcsstr(en, L"...") == NULL, msg);
+            snprintf(msg, ARRAYSIZE(msg), "id %d (ZH) is non-empty and has no ASCII ellipsis", id);
+            CHECK(zh[0] != L'\0' && wcsstr(zh, L"...") == NULL, msg);
+
+            format_specifier_signature(en, en_sig, ARRAYSIZE(en_sig));
+            format_specifier_signature(zh, zh_sig, ARRAYSIZE(zh_sig));
+            snprintf(msg, ARRAYSIZE(msg), "id %d has the same EN/ZH format signature", id);
+            CHECK(wcscmp(en_sig, zh_sig) == 0, msg);
+        }
+
+        /* Prove the parser itself: an all-empty signature would make the loop
+           above pass vacuously, and a swapped type order must be detected. */
+        format_specifier_signature(L"Left (%d ms)", en_sig, ARRAYSIZE(en_sig));
+        CHECK(wcscmp(en_sig, L"d|") == 0, "the format parser extracts the conversion type");
+        format_specifier_signature(L"输入%s的阈值（%d–%d 毫秒）：", zh_sig, ARRAYSIZE(zh_sig));
+        CHECK(wcscmp(zh_sig, L"s|d|d|") == 0, "the format parser keeps type order and count");
+        format_specifier_signature(L"%s %d", en_sig, ARRAYSIZE(en_sig));
+        format_specifier_signature(L"%d %s", zh_sig, ARRAYSIZE(zh_sig));
+        CHECK(wcscmp(en_sig, zh_sig) != 0, "a swapped type order changes the signature");
+        loc_set_language(-1);
+    }
+
+    /* Copy spec §8: the copyright line names CodingTech and the shared support
+       email. The address is pinned separately so a drifted contact_info.h
+       cannot make the copyright and the mailto: URL agree on the wrong value. */
+    TEST("About copyright shows CodingTech and the support email in both languages");
+    {
+        CHECK(wcscmp(MOUSEFIX_SUPPORT_EMAIL, L"matreshka999@icloud.com") == 0,
+              "the shared support email constant pins the address");
+        loc_set_language(0);
+        CHECK(wcscmp(loc_str(LOC_ABOUT_COPYRIGHT),
+                     L"© 2026 CodingTech · " MOUSEFIX_SUPPORT_EMAIL) == 0,
+              "EN copyright");
+        loc_set_language(1);
+        CHECK(wcscmp(loc_str(LOC_ABOUT_COPYRIGHT),
+                     L"© 2026 CodingTech · " MOUSEFIX_SUPPORT_EMAIL) == 0,
+              "ZH copyright");
+        loc_set_language(-1);
+    }
+
+    /* loc_button_name() labels the per-button threshold prompt in main.c and
+       the diagnostics button list in ui_format.c; the About buttons get their
+       labels from loc_str(LOC_ABOUT_*), not from here. -1 and
+       MOUSE_BUTTON_COUNT are the two out-of-range ends; both fall back to
+       Left, and a normal index still maps to its own label. */
+    TEST("loc_button_name falls back to Left for out-of-range indexes");
+    {
+        loc_set_language(0);
+        CHECK(wcscmp(loc_button_name(-1), loc_str(LOC_BTN_LEFT)) == 0,
+              "-1 falls back to Left");
+        CHECK(wcscmp(loc_button_name(MOUSE_BUTTON_COUNT), loc_str(LOC_BTN_LEFT)) == 0,
+              "MOUSE_BUTTON_COUNT falls back to Left");
+        CHECK(wcscmp(loc_button_name(1), loc_str(LOC_BTN_RIGHT)) == 0,
+              "a valid index still maps to its own label");
+        loc_set_language(-1);
+    }
+
+    /* Spec §10/§11: the singular/plural choice lives in the localization layer.
+       Only English needs a distinct singular string; Chinese reuses one text for
+       both counts. The context-menu formatter must delegate, not re-implement. */
+    TEST("Trial day text picks singular or plural in the localization layer");
+    {
+        wchar_t buf[64];
+        loc_set_language(0);
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 1), "EN one day formats");
+        CHECK(wcscmp(buf, L"Trial: 1 day left · Buy full version") == 0, "EN one day is singular");
+        CHECK(wcsstr(buf, L"1 days") == NULL, "EN one day never says 1 days");
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 7), "EN seven days formats");
+        CHECK(wcscmp(buf, L"Trial: 7 days left · Buy full version") == 0, "EN seven days is plural");
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 1) &&
+                  wcscmp(buf, L"Trial: 1 day left · Buy full version") == 0,
+              "the context-menu wrapper delegates the singular choice");
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 7) &&
+                  wcscmp(buf, L"Trial: 7 days left · Buy full version") == 0,
+              "the context-menu wrapper delegates the plural choice");
+
+        loc_set_language(1);
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 1) &&
+                  wcscmp(buf, L"试用还剩 1 天 · 购买完整版") == 0,
+              "ZH one day");
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 7) &&
+                  wcscmp(buf, L"试用还剩 7 天 · 购买完整版") == 0,
+              "ZH seven days");
+        CHECK(wcsstr(buf, L"购买完整版") != NULL, "ZH keeps the call to action");
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 1) &&
+                  wcscmp(buf, L"试用还剩 1 天 · 购买完整版") == 0,
+              "ZH wrapper one day");
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 7) &&
+                  wcscmp(buf, L"试用还剩 7 天 · 购买完整版") == 0,
+              "ZH wrapper seven days");
+
+        CHECK(!loc_format_trial_text(NULL, ARRAYSIZE(buf), 7), "NULL buffer reports failure");
+        CHECK(!loc_format_trial_text(buf, 0, 7), "zero capacity reports failure");
+        loc_set_language(-1);
+    }
+
+    /* Copy spec §3.4/§4: a non-positive remainder renders the "ends today"
+       copy, which has no %d, so the formatter must take the no-vararg path
+       instead of printing a negative or zero count. */
+    TEST("Trial label treats zero and negative days as ends today");
+    {
+        wchar_t buf[64];
+        loc_set_language(0);
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 0) &&
+                  wcscmp(buf, L"Trial ends today · Buy full version") == 0,
+              "EN zero days is ends today");
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), -1) &&
+                  wcscmp(buf, L"Trial ends today · Buy full version") == 0,
+              "EN negative days is ends today");
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 0) &&
+                  wcscmp(buf, L"Trial ends today · Buy full version") == 0,
+              "the context-menu wrapper delegates the zero-day copy");
+        loc_set_language(1);
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 0) &&
+                  wcscmp(buf, L"试用今天结束 · 购买完整版") == 0,
+              "ZH zero days is ends today");
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), -1) &&
+                  wcscmp(buf, L"试用今天结束 · 购买完整版") == 0,
+              "ZH negative days is ends today");
+        {
+            wchar_t tiny[8];
+            CHECK(!loc_format_trial_text(tiny, ARRAYSIZE(tiny), 0),
+                  "the no-arg ends-today copy still reports a buffer too small");
+        }
+        loc_set_language(-1);
+    }
+
     /* A source/portable run has no MSIX StartupTask, so the packaged first-run
        copy ("it starts with Windows") is untrue; use the startup-folder copy. */
     TEST("First-run hint tells portable users how to start at login");
@@ -661,6 +1185,286 @@ int main(void)
         loc_set_language(-1);
     }
 
+    TEST("ui_format_count groups thousands by locale");
+    {
+        wchar_t buf[32];
+        CHECK(ui_format_count(buf, ARRAYSIZE(buf), 0, L"en-US"), "0 fits");
+        CHECK(wcscmp(buf, L"0") == 0, "zero");
+        CHECK(ui_format_count(buf, ARRAYSIZE(buf), 1000, L"en-US") && wcscmp(buf, L"1,000") == 0, "1000");
+        CHECK(ui_format_count(buf, ARRAYSIZE(buf), 1234567, L"en-US") && wcscmp(buf, L"1,234,567") == 0, "1234567");
+        CHECK(ui_format_count(buf, ARRAYSIZE(buf), 1234, LOCALE_NAME_INVARIANT) && wcscmp(buf, L"1,234") == 0,
+              "invariant groups the same way");
+        /* Non-comma grouping locale: de-DE is NLS-available on this host and
+           groups with dots, so this proves the separators come from the locale
+           data instead of a hard-coded comma. */
+        CHECK(ui_format_count(buf, ARRAYSIZE(buf), 1234567, L"de-DE") &&
+              wcscmp(buf, L"1.234.567") == 0,
+              "de-DE groups 1234567 as 1.234.567");
+        CHECK(wcscmp(buf, L"1,234,567") != 0, "de-DE output is not the en-US comma form");
+        /* D3 bounds the percent claim: the helper appends the locale
+           percent symbol with no spacing, which matches the zh/en UI
+           convention only. Other locales' placement (for example de-DE
+           writes "65 %") is not promised, so no de-DE percent
+           assertion pins that assumption. */
+        CHECK(!ui_format_count(buf, 4, 1234, L"en-US"), "too small buffer fails");
+        CHECK(buf[0] == L'\0', "a failed count leaves an empty string");
+
+        CHECK(ui_format_percent(buf, ARRAYSIZE(buf), 65, L"en-US") && wcscmp(buf, L"65%") == 0, "percent");
+        CHECK(ui_format_percent(buf, ARRAYSIZE(buf), 0, LOCALE_NAME_INVARIANT) && wcscmp(buf, L"0%") == 0,
+              "zero percent");
+        {
+            wchar_t tiny[2];
+            CHECK(!ui_format_percent(tiny, ARRAYSIZE(tiny), 65, L"en-US"), "percent needs room for its symbol");
+            CHECK(tiny[0] == L'\0', "a failed percent leaves an empty string");
+        }
+    }
+
+    /* D11: the About feedback button opens the system mail composer. The
+       helper is pure, so the exact URL and every failure mode are pinned. */
+    TEST("ui_format_support_mail_url builds the feedback mail link");
+    {
+        wchar_t buf[160];
+        CHECK(wcscmp(MOUSEFIX_SUPPORT_EMAIL, L"matreshka999@icloud.com") == 0,
+              "the shared support email constant pins the address");
+        CHECK(ui_format_support_mail_url(buf, ARRAYSIZE(buf), L"1.0.15") &&
+                  wcscmp(buf, L"mailto:" MOUSEFIX_SUPPORT_EMAIL
+                              L"?subject=MouseFix%201.0.15%20feedback") == 0,
+              "the version and fixed spaces are percent-encoded");
+        CHECK(ui_format_support_mail_url(buf, ARRAYSIZE(buf), NULL) &&
+                  wcscmp(buf, L"mailto:" MOUSEFIX_SUPPORT_EMAIL
+                              L"?subject=MouseFix%20feedback") == 0,
+              "a NULL version omits the version token");
+        CHECK(ui_format_support_mail_url(buf, ARRAYSIZE(buf), L"") &&
+                  wcscmp(buf, L"mailto:" MOUSEFIX_SUPPORT_EMAIL
+                              L"?subject=MouseFix%20feedback") == 0,
+              "an empty version omits the version token");
+        CHECK(!ui_format_support_mail_url(NULL, ARRAYSIZE(buf), L"1.0.15"),
+              "NULL out reports failure");
+        CHECK(!ui_format_support_mail_url(buf, 0, L"1.0.15"),
+              "zero capacity reports failure");
+        {
+            wchar_t tiny[8];
+            wmemset(tiny, L'x', ARRAYSIZE(tiny));
+            CHECK(!ui_format_support_mail_url(tiny, ARRAYSIZE(tiny), L"1.0.15"),
+                  "a buffer too small reports failure");
+            CHECK(tiny[0] == L'\0', "a failed mail URL leaves an empty string");
+        }
+    }
+
+    TEST("ui_compute_shares uses the largest remainder");
+    {
+        uint32_t shares[3];
+        uint32_t parts[3] = {800, 300, 134};
+        ui_compute_shares(parts, 3, shares);
+        CHECK(shares[0] == 65 && shares[1] == 24 && shares[2] == 11, "largest remainder");
+
+        uint32_t tie[3] = {1, 1, 1};
+        ui_compute_shares(tie, 3, shares);
+        CHECK(shares[0] == 34 && shares[1] == 33 && shares[2] == 33, "tie -> lower index first");
+
+        uint32_t single[3] = {1, 0, 0};
+        ui_compute_shares(single, 3, shares);
+        CHECK(shares[0] == 100 && shares[1] == 0 && shares[2] == 0, "a single part takes all 100");
+
+        uint32_t fractional[3] = {1, 2, 3};
+        ui_compute_shares(fractional, 3, shares);
+        CHECK(shares[0] == 17 && shares[1] == 33 && shares[2] == 50,
+              "the leftover point goes to the largest fraction");
+        CHECK(shares[0] + shares[1] + shares[2] == 100, "shares sum to 100");
+
+        uint32_t zero[3] = {0, 0, 0};
+        ui_compute_shares(zero, 3, shares);
+        CHECK(shares[0] == 0 && shares[1] == 0 && shares[2] == 0, "empty total -> zeros");
+    }
+
+    TEST("ui_format_button_source orders by count and skips zeros");
+    {
+        wchar_t buf[192];
+        uint32_t counts[MOUSE_BUTTON_COUNT] = {800, 40, 2, 5, 1, 386};
+
+        loc_set_language(0);
+        CHECK(ui_format_button_source(buf, ARRAYSIZE(buf), counts, L"en-US"), "EN button source fits");
+        CHECK(wcscmp(buf, L"Left 800 · Wheel 386 · Right 40 · Side 1 5 · Middle 2 · Side 2 1") == 0,
+              "EN order: count desc, index asc, zero skipped");
+
+        loc_set_language(1);
+        CHECK(ui_format_button_source(buf, ARRAYSIZE(buf), counts, L"en-US"), "ZH button source fits");
+        CHECK(wcscmp(buf, L"左键 800 · 滚轮 386 · 右键 40 · 侧键 1 5 · 中键 2 · 侧键 2 1") == 0,
+              "ZH button names and order");
+        loc_set_language(0);
+
+        uint32_t tied[MOUSE_BUTTON_COUNT] = {5, 5, 0, 0, 0, 0};
+        CHECK(ui_format_button_source(buf, ARRAYSIZE(buf), tied, L"en-US") && wcscmp(buf, L"Left 5 · Right 5") == 0,
+              "equal counts keep the button index order");
+
+        uint32_t grouped[MOUSE_BUTTON_COUNT] = {1234567, 0, 0, 0, 0, 0};
+        CHECK(ui_format_button_source(buf, ARRAYSIZE(buf), grouped, L"en-US") && wcscmp(buf, L"Left 1,234,567") == 0,
+              "counts use the same locale grouping");
+
+        uint32_t empty[MOUSE_BUTTON_COUNT] = {0, 0, 0, 0, 0, 0};
+        CHECK(!ui_format_button_source(buf, ARRAYSIZE(buf), empty, L"en-US"), "all zero -> false");
+        CHECK(buf[0] == L'\0', "all zero -> empty string");
+
+        uint32_t only_right[MOUSE_BUTTON_COUNT] = {0, 7, 0, 0, 0, 0};
+        CHECK(ui_format_button_source(buf, ARRAYSIZE(buf), only_right, L"en-US") && wcscmp(buf, L"Right 7") == 0,
+              "a single non-zero button has no separator");
+
+        {
+            wchar_t tiny[8];
+            CHECK(!ui_format_button_source(tiny, ARRAYSIZE(tiny), counts, L"en-US"), "too small buffer fails");
+            CHECK(tiny[0] == L'\0', "a failed button source leaves an empty string");
+        }
+        loc_set_language(-1);
+    }
+
+    TEST("ui_format_version_line formats through the caller-localized format");
+    {
+        wchar_t buf[64];
+        CHECK(ui_format_version_line(buf, ARRAYSIZE(buf), L"Version %s · %s", L"1.0.15", L"Microsoft Store") &&
+              wcscmp(buf, L"Version 1.0.15 · Microsoft Store") == 0, "EN version line");
+        CHECK(ui_format_version_line(buf, ARRAYSIZE(buf), L"版本 %s · %s", L"1.0.15", L"Microsoft Store 版") &&
+              wcscmp(buf, L"版本 1.0.15 · Microsoft Store 版") == 0, "ZH version line");
+        {
+            wchar_t tiny[8];
+            CHECK(!ui_format_version_line(tiny, ARRAYSIZE(tiny), L"Version %s · %s", L"1.0.15", L"Microsoft Store"),
+                  "too small buffer fails");
+            CHECK(tiny[0] == L'\0', "a failed version line leaves an empty string");
+        }
+    }
+
+    TEST("ui_format_diagnostics matches the fixed support format");
+    {
+        UiDiagnostics diag;
+        memset(&diag, 0, sizeof(diag));
+        diag.version = L"1.0.15";
+        diag.channel = L"Microsoft Store";
+        diag.arch = L"x64";
+        diag.windows_version = L"10.0.22631";
+        diag.preset = L"Default (50ms)";
+        diag.license = L"Full";
+        diag.filtering_enabled = true;
+        diag.session_total = 1234;
+        diag.cumulative_total = 12345;
+        diag.type_counts[0] = 800;
+        diag.type_counts[1] = 300;
+        diag.type_counts[2] = 134;
+        diag.button_counts[MOUSE_BUTTON_LEFT] = 800;
+        diag.button_counts[MOUSE_BUTTON_RIGHT] = 40;
+        diag.button_counts[MOUSE_BUTTON_MIDDLE] = 2;
+        diag.button_counts[MOUSE_BUTTON_X1] = 5;
+        diag.button_counts[MOUSE_BUTTON_X2] = 1;
+        diag.button_counts[MOUSE_BUTTON_WHEEL] = 386;
+
+        wchar_t buf[1024];
+        CHECK(ui_format_diagnostics(buf, ARRAYSIZE(buf), &diag), "diagnostics fit");
+        CHECK(wcscmp(buf,
+                     L"MouseFix 1.0.15\r\n"
+                     L"Channel: Microsoft Store\r\n"
+                     L"Arch: x64\r\n"
+                     L"Windows: 10.0.22631\r\n"
+                     L"Filtering: on\r\n"
+                     L"Preset: Default (50ms)\r\n"
+                     L"Session blocked: 1,234\r\n"
+                     L"Cumulative blocked: 12,345\r\n"
+                     L"By type: bounce 800, drag 300, wheel 134\r\n"
+                     L"By button: Left 800, Wheel 386, Right 40, Side 1 5, Middle 2, Side 2 1\r\n"
+                     L"License: Full") == 0,
+              "diagnostics text matches Spec section 7 line for line");
+
+        diag.filtering_enabled = false;
+        diag.cumulative_total = 1234567;
+        CHECK(ui_format_diagnostics(buf, ARRAYSIZE(buf), &diag), "diagnostics fit with filtering off");
+        CHECK(wcsstr(buf, L"Filtering: off\r\n") != NULL, "filtering off is spelled out");
+        CHECK(wcsstr(buf, L"Cumulative blocked: 1,234,567\r\n") != NULL, "cumulative uses invariant grouping");
+
+        {
+            wchar_t tiny[48];
+            CHECK(!ui_format_diagnostics(tiny, ARRAYSIZE(tiny), &diag), "too small buffer fails");
+            CHECK(tiny[0] == L'\0', "a failed diagnostics text leaves an empty string");
+        }
+
+        UiDiagnostics empty;
+        memset(&empty, 0, sizeof(empty));
+        empty.version = L"1.0.15";
+        empty.channel = L"Portable";
+        empty.arch = L"ARM64";
+        empty.windows_version = L"10.0.26100";
+        empty.preset = L"Custom";
+        empty.license = L"Unknown";
+        wchar_t empty_buf[1024];
+        CHECK(ui_format_diagnostics(empty_buf, ARRAYSIZE(empty_buf), &empty), "empty snapshot fits");
+        CHECK(wcscmp(empty_buf,
+                     L"MouseFix 1.0.15\r\n"
+                     L"Channel: Portable\r\n"
+                     L"Arch: ARM64\r\n"
+                     L"Windows: 10.0.26100\r\n"
+                     L"Filtering: off\r\n"
+                     L"Preset: Custom\r\n"
+                     L"Session blocked: 0\r\n"
+                     L"Cumulative blocked: 0\r\n"
+                     L"By type: bounce 0, drag 0, wheel 0\r\n"
+                     L"By button: none\r\n"
+                     L"License: Unknown") == 0,
+              "empty snapshot lists zeros and no buttons");
+    }
+
+    TEST("Filtering controls are only available while the trial is active");
+    CHECK(context_menu_filtering_available(STORE_LICENSE_FULL), "full: filtering on");
+    CHECK(context_menu_filtering_available(STORE_LICENSE_TRIAL), "trial: filtering on");
+    CHECK(context_menu_filtering_available(STORE_LICENSE_UNKNOWN), "unknown: fail-open on");
+    CHECK(!context_menu_filtering_available(STORE_LICENSE_EXPIRED), "expired: filtering off");
+
+    TEST("Expired-trial menu commands are identified");
+    CHECK(context_menu_is_filtering_command(IDM_TOGGLE_LEFT), "button toggle is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_THRESHOLD_BASE + 1), "quick threshold is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_THRESHOLD_CUSTOM_BASE + 0), "custom threshold is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_PRESET_DEFAULT), "preset is a filtering command");
+    CHECK(context_menu_is_filtering_command(IDM_SMART_DRAG_BASE + 0), "smart drag is a filtering command");
+    CHECK(!context_menu_is_filtering_command(IDM_EXIT), "exit is not a filtering command");
+    CHECK(!context_menu_is_filtering_command(IDM_ABOUT_DIALOG), "about dialog is not a filtering command");
+    CHECK(!context_menu_is_filtering_command(IDM_OPEN_STATS), "statistics window is not a filtering command");
+
+    /* Task 7 (Spec §3/§11): the old greyed "Total Blocked" row is gone; the
+       first entry is a clickable cumulative count that opens the statistics
+       window, and the number is grouped by the user locale with no unit of
+       its own appended by C code. */
+    TEST("Cumulative menu entry opens the statistics window");
+    {
+        ContextMenuManager menu = {0};
+        StoreLicenseInfo license;
+        wchar_t count[64];
+        wchar_t expected[128];
+        wchar_t actual[128];
+        UINT state;
+
+        memset(&license, 0, sizeof(license));
+        license.state = STORE_LICENSE_FULL;
+        CHECK(context_menu_create(&menu, &manager, &license, 1234), "menu created");
+        if (menu.menu)
+        {
+            state = GetMenuState(menu.menu, 0, MF_BYPOSITION);
+            CHECK(((state & MF_GRAYED) == 0) && ((state & MF_SEPARATOR) == 0),
+                  "the cumulative entry is a clickable string row");
+            CHECK(GetMenuItemID(menu.menu, 0) == IDM_OPEN_STATS,
+                  "the first row is IDM_OPEN_STATS");
+            ui_format_count(count, ARRAYSIZE(count), 1234, NULL);
+            StringCchPrintfW(expected, ARRAYSIZE(expected), loc_str(LOC_STATS_MENU_FMT), count);
+            actual[0] = L'\0';
+            GetMenuStringW(menu.menu, 0, actual, (int)ARRAYSIZE(actual), MF_BYPOSITION);
+            CHECK(wcscmp(actual, expected) == 0,
+                  "the entry text is the localized cumulative format with a grouped count");
+            context_menu_destroy(&menu);
+        }
+    }
+
+    TEST("Quick threshold menu derives from the preset table");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_LEFT, 0) == 40, "left strict");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_LEFT, 1) == 50, "left default");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_LEFT, 2) == 60, "left office");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_WHEEL, 0) == 20, "wheel strict");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_WHEEL, 1) == 30, "wheel default");
+    CHECK(context_menu_threshold_value(MOUSE_BUTTON_WHEEL, 2) == 35, "wheel office");
+
     /* Test 18: Review trigger - block count threshold. */
     TEST("Review trigger: 199 blocks no, 200 blocks yes");
     {
@@ -670,6 +1474,11 @@ int main(void)
         in.cumulative_blocks = 200;
         CHECK(review_should_prompt(&in), "200 blocks prompts");
     }
+
+    TEST("Review prompt does not default to opening the Store");
+    CHECK(review_prompt_default_button() == 2, "No thanks is the default button");
+    CHECK(review_prompt_default_button() != 1, "Rate now is not the default");
+    CHECK(review_prompt_allows_escape(), "Esc can dismiss the prompt");
 
     /* Test 19: Review trigger - already prompted never fires again. */
     TEST("Review trigger: already prompted is silent");
@@ -1174,7 +1983,7 @@ int main(void)
         debounce_set_smart_drag(&manager, MOUSE_BUTTON_LEFT, true);
     }
 
-    /* Test 35: Reset Statistics over several held releases sends one release
+    /* Test 35: Reset session stats over several held releases sends one release
        per button, in button order, and clears every counter. */
     TEST("Reset statistics flushes every held release");
     debounce_reset_statistics(&manager);
@@ -1230,7 +2039,7 @@ int main(void)
               "Out-of-range thresholds rejected");
     }
 
-    /* Test 38: Reset Statistics during a blocked bounce must keep swallowing
+    /* Test 38: Reset session stats during a blocked bounce must keep swallowing
        the pending up, otherwise the target sees a release for a press it was
        never given. */
     TEST("Reset during a blocked press keeps the up swallowed");
@@ -1726,15 +2535,73 @@ int main(void)
         clear_queue(&m);
         m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
         m.buttons[MOUSE_BUTTON_LEFT].replayInflight = true;
+        m.buttons[MOUSE_BUTTON_LEFT].wheelDirection = 3; /* recovered buttons reset it */
         m.buttons[MOUSE_BUTTON_RIGHT].state = BTN_STATE_CONFIRMING;
         m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued = true;
-        debounce_recover_from_lost_input(&m);
+        m.buttons[MOUSE_BUTTON_WHEEL].wheelDirection = 1; /* idle pseudo-button keeps it */
+        CHECK(debounce_recover_from_lost_input(&m), "all UPs queued");
         CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE, "left reset to IDLE");
         CHECK(m.buttons[MOUSE_BUTTON_RIGHT].state == BTN_STATE_IDLE, "right reset to IDLE");
         CHECK(!m.buttons[MOUSE_BUTTON_LEFT].replayInflight, "inflight flag cleared");
         CHECK(!m.buttons[MOUSE_BUTTON_RIGHT].releaseQueued, "queued release gate cleared");
         CHECK(m.inject_count >= 2, "one UP queued per held button");
         CHECK(m.inject_count <= MOUSE_BUTTON_COUNT, "no UP for idle buttons");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].wheelDirection == 0,
+              "recovered button clears its wheel baseline");
+        CHECK(m.buttons[MOUSE_BUTTON_WHEEL].wheelDirection == 1,
+              "idle wheel keeps its reversal baseline");
+        debounce_cleanup(&m);
+    }
+
+    TEST("Lost-input recovery retries when the inject queue is full");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "recovery retry init");
+        clear_queue(&m);
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_PRESSED;
+        m.inject_count = DEBOUNCE_INJECT_QUEUE_CAP;      /* worker is stuck */
+        CHECK(!debounce_recover_from_lost_input(&m),
+              "recovery reports the deferred batch");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED,
+              "state is kept while the queue is full");
+        CHECK(debounce_has_pending_releases(&m), "the release timer stays armed");
+
+        clear_queue(&m);                                 /* worker drained */
+        debounce_check_deferred_releases(&m);
+        CHECK(m.inject_count >= 1, "the UP is queued on the retry");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_IDLE,
+              "the button is released after the retry");
+        CHECK(!m.recoveryPending, "the pending flag is cleared");
+        debounce_cleanup(&m);
+    }
+
+    TEST("A drag press during a queued release is replayed after it");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "queued drag replay init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 6000000;
+        m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
+        m.buttons[MOUSE_BUTTON_LEFT].confirmStartTime = 6000000 - 151000;
+        m.buttons[MOUSE_BUTTON_LEFT].releaseWasDrag = true;
+        debounce_check_deferred_releases(&m);            /* queues the release */
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].releaseQueued, "the release is queued");
+
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.is_down = true;
+        down.timestamp = m.test_time_us + 100000;
+        CHECK(debounce_process_event(&m, &down),
+              "the press is swallowed and replayed");
+        CHECK(m.inject_count == 3, "release then replay up+down are queued");
+        CHECK(m.inject_queue[0].kind == DEBOUNCE_INJECT_PENDING_RELEASE,
+              "release first");
+        CHECK(m.inject_queue[2].kind == DEBOUNCE_INJECT_REPLAY_END,
+              "replay last");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED,
+              "the replayed press owns the button");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].replayInflight, "the replay is in flight");
         debounce_cleanup(&m);
     }
 
@@ -1967,6 +2834,341 @@ int main(void)
               "192 DPI controls scale by 2");
     }
 
+    TEST("About layout uses the 96 DPI spec values");
+    {
+        int widths96[3] = {112, 88, 84};
+        AboutLayout a = ui_make_about_layout(96, false, widths96, 3);
+        CHECK(a.window.left == 0 && a.window.top == 0 &&
+              a.window.right == 460 && a.window.bottom == 188,
+              "about client size is 460x188");
+        CHECK(a.icon.left == 24 && a.icon.top == 19 &&
+              a.icon.right == 56 && a.icon.bottom == 51,
+              "icon is 32x32 at (24,19)");
+        CHECK(a.name.left == 68 && a.name.top == 14, "product name sits at (68,14)");
+        CHECK(a.version.left == 68 && a.version.top == 39, "version line sits at (68,39)");
+        CHECK(a.trial.right == a.trial.left && a.trial.bottom == a.trial.top,
+              "no trial row outside trial/expired");
+        CHECK(a.buttons[2].right == 436 && a.buttons[1].right + 8 == a.buttons[2].left,
+              "buttons are right aligned with 8px gaps");
+        CHECK(a.buttons[0].right + 8 == a.buttons[1].left,
+              "the leftmost button also follows the 8px gap rule");
+        CHECK(a.buttons[2].right - a.buttons[2].left == 84 &&
+              a.buttons[1].right - a.buttons[1].left == 88 &&
+              a.buttons[0].right - a.buttons[0].left == 112,
+              "each button uses its measured width");
+        CHECK(a.buttons[0].top == 136 && a.buttons[0].bottom == 164,
+              "buttons sit at y=136 (H-52) and are 28px tall");
+        CHECK(a.footer_separator.top == 104 &&
+              a.footer_separator.bottom == a.footer_separator.top + 1 &&
+              a.footer_separator.left == 1 && a.footer_separator.right == 459,
+              "1px separator spans the client width at y=104 (H-84)");
+        CHECK(a.copyright.left == 24 && a.copyright.top == 168 &&
+              a.copyright.bottom == 183,
+              "copyright owns the 15px row at (24, H-20)");
+        CHECK(a.copyright.top >= a.buttons[0].bottom + 4,
+              "the copyright starts at least 4px below the buttons");
+        bool about_buttons_inside = true;
+        for (int i = 0; i < 3; i++)
+        {
+            if (a.buttons[i].left < 0 || a.buttons[i].right > a.window.right ||
+                a.buttons[i].top < 0 || a.buttons[i].bottom > a.window.bottom)
+                about_buttons_inside = false;
+        }
+        CHECK(about_buttons_inside, "every about button stays inside the client area");
+    }
+
+    TEST("About layout adds the trial row and scales with DPI");
+    {
+        int widths96[3] = {112, 88, 84};
+        AboutLayout trial = ui_make_about_layout(96, true, widths96, 3);
+        CHECK(trial.window.right == 460 && trial.window.bottom == 214,
+              "trial client size is 460x214");
+        CHECK(trial.trial.left == 24 && trial.trial.top == 70,
+              "trial line sits at (24,70)");
+        CHECK(trial.footer_separator.top == 130 && trial.buttons[0].top == 162 &&
+              trial.copyright.top == 194,
+              "footer separator, buttons and copyright follow the 20px taller client");
+
+        int widths120[3] = {MulDiv(112, 120, 96), MulDiv(88, 120, 96), MulDiv(84, 120, 96)};
+        AboutLayout a = ui_make_about_layout(120, false, widths120, 3);
+        CHECK(a.window.right == MulDiv(460, 120, 96) &&
+              a.window.bottom == MulDiv(188, 120, 96),
+              "about client size scales by 1.25");
+        CHECK(a.icon.left == MulDiv(24, 120, 96) &&
+              a.icon.bottom == MulDiv(51, 120, 96),
+              "icon rect scales by 1.25");
+        CHECK(a.buttons[2].right == a.window.right - MulDiv(24, 120, 96),
+              "buttons stay 24 scaled px from the right edge");
+        CHECK(a.footer_separator.top == a.window.bottom - MulDiv(84, 120, 96),
+              "separator stays 84 scaled px above the bottom");
+        AboutLayout trial120 = ui_make_about_layout(120, true, widths120, 3);
+        CHECK(trial120.window.bottom == MulDiv(214, 120, 96),
+              "trial client height scales by 1.25");
+
+        int widths144[3] = {MulDiv(112, 144, 96), MulDiv(88, 144, 96), MulDiv(84, 144, 96)};
+        AboutLayout large = ui_make_about_layout(144, false, widths144, 3);
+        AboutLayout trial144 = ui_make_about_layout(144, true, widths144, 3);
+        CHECK(large.window.right == MulDiv(460, 144, 96) &&
+              large.window.bottom == MulDiv(188, 144, 96) &&
+              trial144.window.bottom == MulDiv(214, 144, 96),
+              "about client size scales by 1.5 for normal and trial");
+        CHECK(ui_make_about_layout(0, false, widths96, 3).window.right == 460,
+              "dpi 0 defaults to the 96 DPI reference");
+        AboutLayout missing = ui_make_about_layout(96, false, NULL, 3);
+        CHECK(IsRectEmpty(&missing.buttons[0]) && IsRectEmpty(&missing.buttons[1]) &&
+              IsRectEmpty(&missing.buttons[2]),
+              "missing widths leave every about button rect empty");
+    }
+
+    /* Review finding C1: the copyright used to share the H-52..H-24 button
+       band, so English button widths (wide system fonts) overlapped it. The
+       copyright now owns the bottom row below the buttons and no measured
+       width can collide with it. */
+    TEST("About layout keeps the copyright below the button row");
+    {
+        int widths_en[3] = {119, 108, 87};
+
+        for (int t = 0; t < 2; t++)
+        {
+            bool trial = t == 1;
+            AboutLayout a = ui_make_about_layout(96, trial, widths_en, 3);
+            char msg[160];
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: copyright starts at least 4px below the buttons",
+                     trial ? "trial" : "normal");
+            CHECK(a.copyright.top >= a.buttons[0].bottom + 4, msg);
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: the three EN buttons do not overlap each other",
+                     trial ? "trial" : "normal");
+            CHECK(a.buttons[0].right < a.buttons[1].left &&
+                  a.buttons[1].right < a.buttons[2].left, msg);
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: the button row ends above the copyright row",
+                     trial ? "trial" : "normal");
+            CHECK(a.buttons[2].bottom <= a.copyright.top, msg);
+
+            bool inside = true;
+            const RECT *rects[] = {&a.icon, &a.name, &a.version, &a.trial,
+                                   &a.footer_separator, &a.copyright,
+                                   &a.buttons[0], &a.buttons[1], &a.buttons[2]};
+            for (int i = 0; i < (int)ARRAYSIZE(rects); i++)
+            {
+                if (rects[i]->left < 0 || rects[i]->right > a.window.right ||
+                    rects[i]->top < 0 || rects[i]->bottom > a.window.bottom)
+                    inside = false;
+            }
+            snprintf(msg, ARRAYSIZE(msg), "%s: every about rect stays inside the client",
+                     trial ? "trial" : "normal");
+            CHECK(inside, msg);
+        }
+
+        int widths_zh[3] = {112, 88, 84};
+        AboutLayout zh = ui_make_about_layout(96, false, widths_zh, 3);
+        CHECK(zh.copyright.top >= zh.buttons[0].bottom + 4 && zh.window.bottom == 188,
+              "the narrower ZH widths also keep the copyright on its own row");
+
+        int widths120[3] = {MulDiv(119, 120, 96), MulDiv(108, 120, 96), MulDiv(87, 120, 96)};
+        AboutLayout medium = ui_make_about_layout(120, false, widths120, 3);
+        CHECK(medium.window.bottom == MulDiv(188, 120, 96) &&
+              medium.footer_separator.top == medium.window.bottom - MulDiv(84, 120, 96) &&
+              medium.buttons[0].top == medium.window.bottom - MulDiv(52, 120, 96),
+              "the compact footer scales at 120 DPI");
+
+        int widths144[3] = {MulDiv(119, 144, 96), MulDiv(108, 144, 96), MulDiv(87, 144, 96)};
+        AboutLayout big = ui_make_about_layout(144, false, widths144, 3);
+        CHECK(big.copyright.top >= big.buttons[0].bottom + MulDiv(4, 144, 96) &&
+              big.copyright.bottom <= big.window.bottom,
+              "the own-row layout and its 4px gap scale with DPI");
+    }
+
+    /* D5: full/unknown licenses pass button_count == 2, so the layout has to
+       right-align copy/issues and leave the store rect empty. */
+    TEST("About layout right-aligns the two-button footer without the store entry");
+    {
+        int widths_en[2] = {119, 108};
+
+        for (int t = 0; t < 2; t++)
+        {
+            bool trial = t == 1;
+            AboutLayout a = ui_make_about_layout(96, trial, widths_en, 2);
+            char msg[160];
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: the two-button client keeps the compact height",
+                     trial ? "trial" : "normal");
+            CHECK(a.window.right == 460 && a.window.bottom == (trial ? 214 : 188), msg);
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: issues becomes the rightmost button",
+                     trial ? "trial" : "normal");
+            CHECK(a.buttons[1].right == 436 && a.buttons[0].right + 8 == a.buttons[1].left, msg);
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: the hidden store rect stays empty",
+                     trial ? "trial" : "normal");
+            CHECK(IsRectEmpty(&a.buttons[2]), msg);
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: the two-button footer keeps its row",
+                     trial ? "trial" : "normal");
+            CHECK(a.buttons[1].top == a.window.bottom - 52 &&
+                  a.buttons[1].bottom == a.buttons[1].top + 28 &&
+                  a.copyright.top >= a.buttons[0].bottom + 4, msg);
+
+            bool inside = true;
+            const RECT *rects[] = {&a.icon, &a.name, &a.version, &a.trial,
+                                   &a.footer_separator, &a.copyright,
+                                   &a.buttons[0], &a.buttons[1]};
+            for (int i = 0; i < (int)ARRAYSIZE(rects); i++)
+            {
+                if (rects[i]->left < 0 || rects[i]->right > a.window.right ||
+                    rects[i]->top < 0 || rects[i]->bottom > a.window.bottom)
+                    inside = false;
+            }
+            snprintf(msg, ARRAYSIZE(msg), "%s: every two-button rect stays inside the client",
+                     trial ? "trial" : "normal");
+            CHECK(inside, msg);
+        }
+    }
+
+    /* The store gate lives in AboutWindowInfo and the pure layout seam only
+       sees button_count, so this unit test (which creates no GDI windows) pins
+       the public contract compile/behaviour instead: the field exists, the
+       action enum is unchanged, and hiding the store button leaves every
+       non-store rect alone. */
+    TEST("About store gating compiles against the public contract");
+    {
+        AboutWindowInfo info;
+        int widths[3] = {119, 108, 87};
+
+        ZeroMemory(&info, sizeof(info));
+        info.trial_line = L"trial";
+        info.show_store = true;
+        CHECK(info.show_store, "AboutWindowInfo exposes the show_store gate after trial_line");
+        info.show_store = false;
+        CHECK(!info.show_store && info.trial_line != NULL,
+              "clearing show_store leaves the strings untouched");
+        int open_store_value = (int)ABOUT_ACTION_OPEN_STORE;
+        int none_value = (int)ABOUT_ACTION_NONE;
+        CHECK(open_store_value == 3 && none_value == 0,
+              "the About action values are unchanged by the store gate");
+
+        AboutLayout two = ui_make_about_layout(96, false, widths, 2);
+        AboutLayout three = ui_make_about_layout(96, false, widths, 3);
+        CHECK(two.window.right == three.window.right &&
+              two.window.bottom == three.window.bottom &&
+              two.footer_separator.top == three.footer_separator.top &&
+              two.copyright.top == three.copyright.top &&
+              two.buttons[0].top == three.buttons[0].top,
+              "the hidden store button does not change the non-store layout");
+    }
+
+    TEST("Stats layout uses the 96 DPI spec values");
+    {
+        StatsLayout s = ui_make_stats_layout(96, false, 1, 120);
+        CHECK(s.window.left == 0 && s.window.top == 0 &&
+              s.window.right == 470 && s.window.bottom == 406,
+              "stats client size is 470x406 for one key-source line");
+        CHECK(s.session_label.left == 24 && s.session_label.top == 20,
+              "session label sits at (24,20)");
+        CHECK(s.session_value.left == 24 && s.session_value.top == 34,
+              "session value sits at (24,34)");
+        CHECK(s.session_value.bottom - s.session_value.top == 30,
+              "session value is 30px tall so the 24px font's comma descender is not clipped");
+        CHECK(s.cumulative.left == 24 && s.cumulative.top == 70,
+              "cumulative line sits at (24,70)");
+        CHECK(s.bar.left == 24 && s.bar.right == 470 - 24 &&
+              s.bar.top == 96 && s.bar.bottom == 104,
+              "bar spans 24..W-24 at y 96 with height 8");
+        CHECK(s.why_label.left == 24 && s.why_label.top == 116,
+              "why label sits at (24,116)");
+        CHECK(s.type_label[0].top == 136 && s.type_label[2].top == 136 + 92,
+              "three type rows start at 136 and are 46 apart");
+        CHECK(s.type_dot[0].left == 24 && s.type_dot[0].top == 140 &&
+              s.type_dot[0].right - s.type_dot[0].left == 8 &&
+              s.type_dot[0].bottom - s.type_dot[0].top == 8,
+              "type dot is 8x8 at (24, y+4)");
+        CHECK(s.type_label[0].left == 40 && s.type_desc[0].left == 40 &&
+              s.type_desc[0].top == 136 + 18,
+              "type label and description sit at x=40, description at y+18");
+        CHECK(s.type_count[0].right == 470 - 24 && s.type_percent[0].right == 470 - 24 &&
+              s.type_count[0].top == 136 && s.type_percent[0].top == 136 + 18,
+              "count and percent are right aligned to W-24");
+        CHECK(s.keys_label.left == 24 && s.keys_label.top == 300,
+              "key-source label sits at (24,300)");
+        CHECK(s.keys_text.left == 24 && s.keys_text.top == 316 &&
+              s.keys_text.right == 470 - 48,
+              "key-source text sits at (24,316) with width W-48");
+        CHECK(s.footer_separator.top == s.window.bottom - 64 &&
+              s.footer_separator.left == 1 && s.footer_separator.right == 469,
+              "separator at H-64 spans 1..W-1");
+        CHECK(s.reset_button.left == 24 && s.reset_button.top == s.window.bottom - 52 &&
+              s.reset_button.right == 24 + 120 &&
+              s.reset_button.bottom - s.reset_button.top == 28,
+              "reset button is 28px tall at (24, H-52) with the measured width");
+        CHECK(s.reset_note.right == 470 - 24 && s.reset_note.top == s.window.bottom - 40,
+              "reset note is right aligned at H-40");
+    }
+
+    TEST("Stats layout grows with a second key-source line");
+    {
+        StatsLayout s1 = ui_make_stats_layout(96, false, 1, 120);
+        StatsLayout s2 = ui_make_stats_layout(96, false, 2, 120);
+        CHECK(s2.window.bottom == 424, "second line adds 18px to the client height");
+        CHECK(s2.keys_text.bottom - s2.keys_text.top == 36,
+              "two key-source lines are twice as tall");
+        CHECK(s2.keys_text.bottom - s1.keys_text.bottom == 18,
+              "the key-source text grows by one line height");
+        CHECK(s2.footer_separator.top == 424 - 64, "footer follows the taller client");
+        CHECK(s2.reset_button.top == 424 - 52, "reset row follows the taller client");
+        CHECK(ui_make_stats_layout(96, false, 0, 120).window.bottom == 406,
+              "key_lines below one clamps to one line");
+    }
+
+    TEST("Stats empty layout hides the detail sections");
+    {
+        StatsLayout e = ui_make_stats_layout(96, true, 1, 120);
+        CHECK(e.window.right == 470 && e.window.bottom == 166,
+              "empty client size is 470x166");
+        CHECK(e.session_label.top == 20 && e.session_value.top == 34 &&
+              e.cumulative.top == 68,
+              "empty summary keeps the compact positions");
+        CHECK(e.footer_separator.top == 96 && e.footer_separator.bottom == 97,
+              "empty separator sits at y=96");
+        CHECK(IsRectEmpty(&e.bar), "empty layout has no bar");
+        bool types_empty = true;
+        for (int i = 0; i < 3; i++)
+        {
+            if (!IsRectEmpty(&e.type_dot[i]) || !IsRectEmpty(&e.type_label[i]) ||
+                !IsRectEmpty(&e.type_desc[i]) || !IsRectEmpty(&e.type_count[i]) ||
+                !IsRectEmpty(&e.type_percent[i]))
+                types_empty = false;
+        }
+        CHECK(types_empty, "empty layout has no type rows");
+        CHECK(IsRectEmpty(&e.keys_label) && IsRectEmpty(&e.keys_text),
+              "empty layout has no key-source text");
+        CHECK(IsRectEmpty(&e.reset_button) && IsRectEmpty(&e.reset_note),
+              "empty layout has no reset row");
+        CHECK(IsRectEmpty(&e.why_label), "empty layout has no why label");
+    }
+
+    TEST("Stats layout scales with DPI");
+    {
+        StatsLayout s = ui_make_stats_layout(144, false, 2, 180);
+        CHECK(s.window.right == MulDiv(470, 144, 96) &&
+              s.window.bottom == MulDiv(424, 144, 96),
+              "stats client size scales by 1.5");
+        CHECK(s.bar.left == MulDiv(24, 144, 96) && s.bar.top == MulDiv(96, 144, 96) &&
+              s.bar.bottom - s.bar.top == MulDiv(8, 144, 96),
+              "bar geometry scales by 1.5");
+        CHECK(s.type_label[1].top - s.type_label[0].top == MulDiv(46, 144, 96),
+              "row spacing scales by 1.5");
+        CHECK(s.reset_button.top == s.window.bottom - MulDiv(52, 144, 96) &&
+              s.reset_button.right == MulDiv(24, 144, 96) + 180,
+              "reset button position scales while its measured width is unchanged");
+        CHECK(ui_make_stats_layout(0, false, 1, 120).window.bottom == 406,
+              "dpi 0 defaults to the 96 DPI reference");
+        StatsLayout no_button = ui_make_stats_layout(96, false, 1, 0);
+        CHECK(IsRectEmpty(&no_button.reset_button),
+              "a zero reset width leaves the reset rect empty");
+    }
+
     TEST("Tray add fails cleanly and reports it");
     {
         TrayIconManager tray = {0};
@@ -2059,6 +3261,9 @@ int main(void)
            thread object as well so cleanup cannot race those last
            instructions. */
         WaitForSingleObject(lifecycle.inject_thread, 2000);
+        /* Cleanup's late-flush branch now injects through send_input; keep the
+           test off the real SendInput path. */
+        lifecycle.send_input = stub_send_capture;
         debounce_cleanup(&lifecycle);
         CHECK(lifecycle.inject_thread == NULL, "handle closes after the worker exits");
         CHECK(lifecycle.inject_event == NULL, "event closes after the worker exits");
@@ -2069,12 +3274,205 @@ int main(void)
         g_slow_worker_done = NULL;
     }
 
+    TEST("Shell worker runs jobs in submit order");
+    {
+        ShellWorker worker = {0};
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+
+        ShellJob tooltip = make_shell_job(SHELL_JOB_TRAY_TOOLTIP);
+        StringCchCopyW(tooltip.a, SHELL_TEXT_CAP, L"tip");
+        ShellJob balloon = make_shell_job(SHELL_JOB_BALLOON);
+        StringCchCopyW(balloon.a, SHELL_TEXT_CAP, L"title");
+        StringCchCopyW(balloon.b, SHELL_TEXT_CAP, L"body");
+        balloon.balloon_flags = NIIF_INFO;
+        ShellJob open_url = make_shell_job(SHELL_JOB_OPEN_URL);
+        StringCchCopyW(open_url.a, SHELL_TEXT_CAP, L"https://example.invalid/");
+
+        /* Hold the queue lock while submitting so all three jobs are queued
+           before the worker can start: this asserts submit order, not how the
+           scheduler interleaves batches. */
+        EnterCriticalSection(&worker.cs);
+        CHECK(shell_worker_submit(&worker, &tooltip), "tooltip queued");
+        CHECK(shell_worker_submit(&worker, &balloon), "balloon queued");
+        CHECK(shell_worker_submit(&worker, &open_url), "open-url queued");
+        LeaveCriticalSection(&worker.cs);
+
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+
+        CHECK(fake.count == 3, "all three jobs ran");
+        CHECK(fake.jobs[0].kind == SHELL_JOB_TRAY_TOOLTIP &&
+                  wcscmp(fake.jobs[0].a, L"tip") == 0,
+              "tooltip ran first");
+        CHECK(fake.jobs[1].kind == SHELL_JOB_BALLOON &&
+                  wcscmp(fake.jobs[1].a, L"title") == 0 &&
+                  wcscmp(fake.jobs[1].b, L"body") == 0,
+              "balloon ran second");
+        CHECK(fake.jobs[1].balloon_flags == NIIF_INFO, "balloon flags survived");
+        CHECK(fake.jobs[2].kind == SHELL_JOB_OPEN_URL &&
+                  wcscmp(fake.jobs[2].a, L"https://example.invalid/") == 0,
+              "open-url ran third");
+    }
+
+    TEST("Shell worker drains queued jobs on stop");
+    {
+        ShellWorker worker = {0};
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+
+        ShellJob first = make_shell_job(SHELL_JOB_TRAY_REMOVE);
+        ShellJob second = make_shell_job(SHELL_JOB_TRAY_REMOVE);
+        /* Both jobs are queued before stop can be observed, so the test is
+           about the drain contract, not a submit/stop scheduling race. */
+        EnterCriticalSection(&worker.cs);
+        CHECK(shell_worker_submit(&worker, &first), "first remove queued");
+        CHECK(shell_worker_submit(&worker, &second), "second remove queued");
+        LeaveCriticalSection(&worker.cs);
+
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+        CHECK(fake.count == 2, "both queued jobs ran before the join");
+    }
+
+    TEST("Shell worker drains jobs queued before a timed-out stop");
+    {
+        GatedExecutor gated = {0};
+        gated.entered = CreateEventW(NULL, TRUE, FALSE, NULL);
+        gated.gate = CreateEventW(NULL, TRUE, FALSE, NULL);
+        CHECK(gated.entered != NULL && gated.gate != NULL, "test events");
+
+        ShellWorker worker = {0};
+        CHECK(shell_worker_init(&worker, gated_executor, &gated), "worker init");
+        ShellJob first = make_shell_job(SHELL_JOB_TRAY_ADD);
+        CHECK(shell_worker_submit(&worker, &first), "running job queued");
+        CHECK(WaitForSingleObject(gated.entered, 2000) == WAIT_OBJECT_0,
+              "executor is running the first job");
+
+        /* Queue two more while the worker is busy, then stop while it is still
+           blocked in the executor: these two jobs were queued before the stop
+           and must run before the join (regression: the loop used to break
+           after the in-flight batch and drop them). */
+        ShellJob second = make_shell_job(SHELL_JOB_TRAY_REMOVE);
+        ShellJob third = make_shell_job(SHELL_JOB_OPEN_URL);
+        StringCchCopyW(third.a, SHELL_TEXT_CAP, L"https://example.invalid/");
+        CHECK(shell_worker_submit(&worker, &second), "second job queued");
+        CHECK(shell_worker_submit(&worker, &third), "third job queued");
+        CHECK(!shell_worker_stop(&worker, 10), "stop times out while the batch runs");
+
+        SetEvent(gated.gate);
+        CHECK(shell_worker_stop(&worker, 2000), "second stop joins");
+        CHECK(gated.fake.count == 3, "jobs queued before the stop were drained");
+        CloseHandle(gated.entered);
+        CloseHandle(gated.gate);
+    }
+
+    TEST("Shell worker rejects submit when the queue is full");
+    {
+        ShellWorker worker = {0};
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+
+        /* Hold the queue lock on this thread so the worker cannot drain while
+           the queue fills; otherwise the overflow is a scheduling race. This
+           is the same state as a worker stalled inside a slow executor. */
+        EnterCriticalSection(&worker.cs);
+        ShellJob job = make_shell_job(SHELL_JOB_OPEN_URL);
+        StringCchCopyW(job.a, SHELL_TEXT_CAP, L"https://example.invalid/");
+        int accepted = 0;
+        for (int i = 0; i < SHELL_WORKER_QUEUE_CAP; i++)
+            accepted += shell_worker_submit(&worker, &job) ? 1 : 0;
+        CHECK(accepted == SHELL_WORKER_QUEUE_CAP, "a full queue accepts CAP jobs");
+        CHECK(!shell_worker_submit(&worker, &job), "overflow rejected");
+        LeaveCriticalSection(&worker.cs);
+
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+        CHECK(fake.count == SHELL_WORKER_QUEUE_CAP, "every queued job ran");
+    }
+
+    TEST("Shell worker stop timeout keeps resources");
+    {
+        HANDLE gate = CreateEventW(NULL, TRUE, FALSE, NULL);
+        CHECK(gate != NULL, "blocking gate");
+        ShellWorker worker = {0};
+        CHECK(shell_worker_init(&worker, blocking_executor, gate), "worker init");
+        ShellJob job = make_shell_job(SHELL_JOB_TRAY_ADD);
+        CHECK(shell_worker_submit(&worker, &job), "job queued");
+
+        CHECK(!shell_worker_stop(&worker, 10), "stop times out while executor blocks");
+        CHECK(worker.started, "timed-out worker is still started");
+        CHECK(worker.thread != NULL, "thread handle is kept");
+        CHECK(worker.event != NULL, "event handle is kept");
+        CHECK(worker.cs_ready, "critical section is kept");
+
+        SetEvent(gate);
+        CHECK(shell_worker_stop(&worker, 2000), "second stop joins");
+        CHECK(!worker.started, "joined worker is not started");
+        CHECK(worker.thread == NULL, "thread handle is released");
+        CHECK(worker.event == NULL, "event handle is released");
+        CHECK(!worker.cs_ready, "critical section is released");
+        CloseHandle(gate);
+    }
+
+    TEST("Shell worker rejects submit after stop");
+    {
+        ShellWorker worker = {0};
+        FakeExecutor fake = {0};
+        CHECK(shell_worker_init(&worker, fake_executor, &fake), "worker init");
+        CHECK(shell_worker_stop(&worker, 2000), "worker joined");
+
+        ShellJob job = make_shell_job(SHELL_JOB_TRAY_ADD);
+        CHECK(!shell_worker_submit(&worker, &job), "no submit after stop");
+        CHECK(fake.count == 0, "rejected job never ran");
+    }
+
     TEST("Integrity levels only allow equal or lower targets");
     CHECK(input_target_level_allowed(0x2000, 0x1000), "low target from medium");
     CHECK(input_target_level_allowed(0x2000, 0x2000), "equal target from medium");
     CHECK(!input_target_level_allowed(0x2000, 0x3000), "high target from medium");
     CHECK(!input_target_level_allowed(0, 0x2000), "unknown current level is unsafe");
     CHECK(!input_target_level_allowed(0x2000, 0), "unknown target level is unsafe");
+
+    TEST("Target integrity cache expires after one second");
+    input_target_set_clock(fake_target_now_ms);
+    input_target_reset_cache();
+    g_fake_target_now_ms = 1000;
+    input_target_cache_store(4242, 0x2000, 1000);
+    {
+        DWORD level = 0;
+        CHECK(input_target_cache_lookup(4242, 1999, &level) && level == 0x2000,
+              "hit inside TTL");
+        CHECK(!input_target_cache_lookup(4242, 2001, &level), "miss after TTL");
+    }
+    input_target_set_clock(NULL);
+    input_target_reset_cache();
+
+    TEST("Target integrity cache is keyed by pid");
+    input_target_set_clock(fake_target_now_ms);
+    input_target_reset_cache();
+    g_fake_target_now_ms = 2000;
+    input_target_cache_store(4242, 0x2000, 2000);
+    input_target_cache_store(4343, 0x3000, 2000);
+    {
+        DWORD level = 0;
+        CHECK(input_target_cache_lookup(4242, 2000, &level) && level == 0x2000,
+              "4242 keeps its own level");
+        CHECK(input_target_cache_lookup(4343, 2000, &level) && level == 0x3000,
+              "4343 keeps its own level");
+    }
+    input_target_set_clock(NULL);
+    input_target_reset_cache();
+
+    TEST("Target integrity cache reset clears entries");
+    input_target_set_clock(fake_target_now_ms);
+    input_target_reset_cache();
+    g_fake_target_now_ms = 3000;
+    input_target_cache_store(4242, 0x2000, 3000);
+    input_target_reset_cache();
+    {
+        DWORD level = 0;
+        CHECK(!input_target_cache_lookup(4242, 3000, &level), "reset clears the entry");
+    }
+    input_target_set_clock(NULL);
+    input_target_reset_cache();
 
     TEST("Unsafe target passes a long-press release");
     debounce_reset_statistics(&manager);
@@ -2374,7 +3772,7 @@ int main(void)
         m.use_test_time = true;
         m.test_time_us = 7000000;
 
-        /* Reset Statistics: the release is already queued, so no duplicate. */
+        /* Reset session stats: the release is already queued, so no duplicate. */
         m.buttons[MOUSE_BUTTON_LEFT].state = BTN_STATE_CONFIRMING;
         m.buttons[MOUSE_BUTTON_LEFT].releaseQueued = true;
         m.buttons[MOUSE_BUTTON_LEFT].releaseQueuedTime = m.test_time_us;
@@ -2604,6 +4002,70 @@ int main(void)
         debounce_cleanup(&m);
     }
 
+    /* Discovery #10: a reversal inside the threshold can be a glitch, but the
+       next notch in the new direction is deliberate. Block the first reversal
+       once, then let the wheel follow the user instead of eating the whole
+       gesture. A step back to the original direction passes as well. */
+    TEST("Wheel reversal is blocked once, then a return step passes");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "wheel latch init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        debounce_set_monitored(&m, MOUSE_BUTTON_WHEEL, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+        m.test_time_us = 1000000;
+
+        MouseEvent plus = {0};
+        plus.button = MOUSE_BUTTON_WHEEL;
+        plus.data = 120;
+        plus.is_down = false;
+        plus.timestamp = m.test_time_us;
+        CHECK(!debounce_process_event(&m, &plus), "+120 passes");
+
+        MouseEvent minus = plus;
+        minus.data = -120;
+        minus.timestamp = m.test_time_us + 10000;
+        CHECK(debounce_process_event(&m, &minus), "-120 is filtered");
+
+        MouseEvent back = plus;
+        back.timestamp = m.test_time_us + 20000;
+        CHECK(!debounce_process_event(&m, &back), "return to +120 passes");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 1,
+              "only the reversal is counted");
+        debounce_cleanup(&m);
+    }
+
+    TEST("Consecutive reverse wheel steps pass after one block");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "wheel latch init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        debounce_set_monitored(&m, MOUSE_BUTTON_WHEEL, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+        m.test_time_us = 1000000;
+
+        MouseEvent plus = {0};
+        plus.button = MOUSE_BUTTON_WHEEL;
+        plus.data = 120;
+        plus.is_down = false;
+        plus.timestamp = m.test_time_us;
+        CHECK(!debounce_process_event(&m, &plus), "+120 passes");
+
+        MouseEvent minus = plus;
+        minus.data = -120;
+        minus.timestamp = m.test_time_us + 10000;
+        CHECK(debounce_process_event(&m, &minus), "-120 is filtered once");
+
+        MouseEvent again = minus;
+        again.timestamp = m.test_time_us + 20000;
+        CHECK(!debounce_process_event(&m, &again), "the next -120 passes");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 1,
+              "the second reverse step is not counted as a block");
+        debounce_cleanup(&m);
+    }
+
     TEST("Wheel zero delta passes");
     {
         DebounceManager m;
@@ -2704,6 +4166,243 @@ int main(void)
         CHECK(!debounce_process_event(&m, &injected_wheel), "injected wheel reversal returns false");
         CHECK(m.buttons[MOUSE_BUTTON_WHEEL].wheelDirection == 1, "injected wheel leaves the direction baseline");
         CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_WHEEL) == 0, "injected wheel counts no block");
+        debounce_cleanup(&m);
+    }
+
+    /* Spec 6.1: every blocked event is attributed to exactly one protection
+       type, so the three type counters, the total and the per-button sum stay
+       equal over a mixed gesture. */
+    TEST("Blocked events are counted per protection type");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "type count init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 1000000;
+        m.can_inject_to_target = allow_injection;
+        debounce_set_monitored(&m, MOUSE_BUTTON_LEFT, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_LEFT, 50, 1, 200);
+        debounce_set_monitored(&m, MOUSE_BUTTON_WHEEL, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+        debounce_set_smart_drag(&m, MOUSE_BUTTON_LEFT, true);
+
+        uint32_t sum;
+        int i;
+
+        /* One rapid double click: the second DOWN inside the threshold is a
+           bounce and is attributed to BOUNCE. */
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.is_down = true;
+        down.timestamp = m.test_time_us;
+        down.x = 100;
+        down.y = 100;
+        CHECK(!debounce_process_event(&m, &down), "click DOWN passes");
+
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = m.test_time_us + 60000; /* 60ms click */
+        CHECK(!debounce_process_event(&m, &up), "click UP passes");
+
+        MouseEvent bounce_down = down;
+        bounce_down.timestamp = m.test_time_us + 80000; /* 20ms after the UP */
+        CHECK(debounce_process_event(&m, &bounce_down), "bounce DOWN is filtered");
+
+        MouseEvent bounce_up = up;
+        bounce_up.timestamp = m.test_time_us + 140000;
+        CHECK(debounce_process_event(&m, &bounce_up), "bounce UP is filtered");
+
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 1,
+              "the bounce pair counts one BOUNCE block");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) == 0,
+              "the bounce pair counts no DRAG block");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 0,
+              "the bounce pair counts no WHEEL block");
+        CHECK(debounce_get_total_blocks(&m) == 1, "one block after the bounce");
+
+        /* One reversed wheel notch inside the wheel threshold: WHEEL. */
+        MouseEvent wheel_plus = {0};
+        wheel_plus.button = MOUSE_BUTTON_WHEEL;
+        wheel_plus.data = 120;
+        wheel_plus.timestamp = m.test_time_us + 1000000;
+        CHECK(!debounce_process_event(&m, &wheel_plus), "first wheel notch passes");
+
+        MouseEvent wheel_minus = wheel_plus;
+        wheel_minus.data = -120;
+        wheel_minus.timestamp = m.test_time_us + 1010000; /* 10ms later */
+        CHECK(debounce_process_event(&m, &wheel_minus), "reversed wheel notch is filtered");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 1,
+              "the reversed notch counts one WHEEL block");
+        CHECK(debounce_get_total_blocks(&m) == 2, "two blocks after the wheel reversal");
+
+        /* One Smart Drag catch of a held release: entering CONFIRMING is
+           itself a blocked release and is attributed to DRAG. */
+        MouseEvent drag_down = {0};
+        drag_down.button = MOUSE_BUTTON_LEFT;
+        drag_down.is_down = true;
+        drag_down.timestamp = m.test_time_us + 2000000;
+        drag_down.x = 100;
+        drag_down.y = 100;
+        CHECK(!debounce_process_event(&m, &drag_down), "drag DOWN passes");
+
+        MouseEvent drag_up = drag_down;
+        drag_up.is_down = false;
+        drag_up.timestamp = m.test_time_us + 2300000; /* 300ms hold */
+        CHECK(debounce_process_event(&m, &drag_up), "held release is caught by Smart Drag");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_CONFIRMING,
+              "the caught release enters CONFIRMING");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) == 1,
+              "the caught release counts one DRAG block");
+
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 1, "bounce count still one");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) == 1, "drag count is one");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 1, "wheel count is one");
+        CHECK(debounce_get_total_blocks(&m) == 3, "the mixed gesture counts three blocks");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) +
+                  debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) +
+                  debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) ==
+              debounce_get_total_blocks(&m),
+              "type counters sum to the total");
+
+        sum = 0;
+        for (i = 0; i < MOUSE_BUTTON_COUNT; i++)
+            sum += debounce_get_button_blocks(&m, (MouseButton)i);
+        CHECK(sum == debounce_get_total_blocks(&m), "per-button sum equals the total");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_TYPE_COUNT) == 0,
+              "an out-of-range type reads zero");
+        debounce_cleanup(&m);
+    }
+
+    /* Spec 6.1: the reset clears the type counters together with the existing
+       per-button and total counters, and does not touch cumulative history
+       (which lives outside the debouncer). */
+    TEST("Reset statistics clears the type counters");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "type reset init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 2000000;
+        m.can_inject_to_target = allow_injection;
+        debounce_set_monitored(&m, MOUSE_BUTTON_LEFT, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_LEFT, 50, 1, 200);
+        debounce_set_monitored(&m, MOUSE_BUTTON_WHEEL, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+        debounce_set_smart_drag(&m, MOUSE_BUTTON_LEFT, true);
+
+        /* Make one BOUNCE and one WHEEL block, then reset. */
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.is_down = true;
+        down.timestamp = m.test_time_us;
+        down.x = 10;
+        down.y = 10;
+        CHECK(!debounce_process_event(&m, &down), "click DOWN passes");
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = m.test_time_us + 60000;
+        CHECK(!debounce_process_event(&m, &up), "click UP passes");
+        MouseEvent bounce = down;
+        bounce.timestamp = m.test_time_us + 80000;
+        CHECK(debounce_process_event(&m, &bounce), "bounce DOWN is filtered");
+
+        MouseEvent bounce_up = up;
+        bounce_up.timestamp = m.test_time_us + 140000;
+        CHECK(debounce_process_event(&m, &bounce_up), "bounce UP is filtered");
+
+        MouseEvent wheel_plus = {0};
+        wheel_plus.button = MOUSE_BUTTON_WHEEL;
+        wheel_plus.data = 120;
+        wheel_plus.timestamp = m.test_time_us + 1000000;
+        CHECK(!debounce_process_event(&m, &wheel_plus), "first wheel notch passes");
+        MouseEvent wheel_minus = wheel_plus;
+        wheel_minus.data = -120;
+        wheel_minus.timestamp = m.test_time_us + 1010000;
+        CHECK(debounce_process_event(&m, &wheel_minus), "reversed wheel notch is filtered");
+
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 1 &&
+              debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 1 &&
+              debounce_get_total_blocks(&m) == 2,
+              "two blocks of two types before the reset");
+
+        debounce_reset_statistics(&m);
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 0 &&
+              debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) == 0 &&
+              debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 0,
+              "reset clears every type counter");
+        CHECK(debounce_get_total_blocks(&m) == 0, "reset clears the total");
+        uint32_t sum = 0;
+        for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+            sum += debounce_get_button_blocks(&m, (MouseButton)i);
+        CHECK(sum == 0, "reset clears the per-button counters");
+
+        /* A later DRAG block increments only DRAG and the total: nothing else
+           corrupts the counters after a reset. */
+        MouseEvent drag_down = {0};
+        drag_down.button = MOUSE_BUTTON_LEFT;
+        drag_down.is_down = true;
+        drag_down.timestamp = m.test_time_us + 3000000;
+        drag_down.x = 10;
+        drag_down.y = 10;
+        CHECK(!debounce_process_event(&m, &drag_down), "drag DOWN passes");
+        MouseEvent drag_up = drag_down;
+        drag_up.is_down = false;
+        drag_up.timestamp = m.test_time_us + 3300000; /* 300ms hold */
+        CHECK(debounce_process_event(&m, &drag_up), "held release is caught by Smart Drag");
+
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_DRAG) == 1,
+              "the post-reset drag counts one DRAG block");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 0 &&
+              debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_WHEEL) == 0,
+              "the post-reset drag leaves the other types at zero");
+        CHECK(debounce_get_total_blocks(&m) == 1, "the post-reset drag counts one block");
+        sum = 0;
+        for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+            sum += debounce_get_button_blocks(&m, (MouseButton)i);
+        CHECK(sum == debounce_get_total_blocks(&m),
+              "the invariant still holds after a reset");
+        debounce_cleanup(&m);
+    }
+
+    /* Controller ruling R2: a duplicate DOWN while PRESSED is the same
+       physical press reported again, so it is swallowed and counted as a
+       BOUNCE block to keep the type counters summing to the total. */
+    TEST("A duplicate DOWN counts as a BOUNCE block");
+    {
+        DebounceManager m;
+        CHECK(debounce_init(&m), "duplicate count init");
+        clear_queue(&m);
+        m.use_test_time = true;
+        m.test_time_us = 3000000;
+        debounce_set_monitored(&m, MOUSE_BUTTON_LEFT, true);
+        debounce_set_threshold(&m, MOUSE_BUTTON_LEFT, 50, 1, 200);
+
+        MouseEvent down = {0};
+        down.button = MOUSE_BUTTON_LEFT;
+        down.is_down = true;
+        down.timestamp = m.test_time_us;
+        down.x = 10;
+        down.y = 10;
+        CHECK(!debounce_process_event(&m, &down), "first DOWN passes");
+        CHECK(m.buttons[MOUSE_BUTTON_LEFT].state == BTN_STATE_PRESSED,
+              "first DOWN enters PRESSED");
+
+        MouseEvent dup = down;
+        dup.timestamp = m.test_time_us + 200;
+        CHECK(debounce_process_event(&m, &dup), "duplicate DOWN is swallowed");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 1,
+              "the duplicate DOWN counts one BOUNCE block");
+        CHECK(debounce_get_total_blocks(&m) == 1, "the duplicate DOWN counts one block");
+        CHECK(debounce_get_button_blocks(&m, MOUSE_BUTTON_LEFT) == 1,
+              "the duplicate DOWN is counted on its button");
+
+        MouseEvent up = down;
+        up.is_down = false;
+        up.timestamp = m.test_time_us + 50000;
+        CHECK(!debounce_process_event(&m, &up), "real UP passes");
+        CHECK(debounce_get_total_blocks(&m) == 1, "the real UP adds no block");
+        CHECK(debounce_get_type_blocks(&m, DEBOUNCE_BLOCK_BOUNCE) == 1,
+              "the real UP adds no BOUNCE block");
         debounce_cleanup(&m);
     }
 

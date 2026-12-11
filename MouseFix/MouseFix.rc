@@ -57,7 +57,7 @@ BEGIN
             VALUE "FileDescription", APP_NAME
             VALUE "FileVersion", APP_VERSION_STRING ".0"
             VALUE "InternalName", MOUSEFIX_EXE_NAME
-            VALUE "LegalCopyright", "Copyright (C) 2026 Hank Li"
+            VALUE "LegalCopyright", "Copyright (C) 2026 CodingTech"
             VALUE "OriginalFilename", MOUSEFIX_EXE_NAME
             VALUE "ProductName", APP_NAME
             VALUE "ProductVersion", APP_VERSION_STRING ".0"
@@ -91,41 +91,6 @@ IDI_MAINICON            ICON                    "resources/icon.ico"
 IDI_NOTIFYICON          ICON                    "resources/notify.ico"
 
 #endif    // Neutral (Default) resources
-/////////////////////////////////////////////////////////////////////////////
-
-
-/////////////////////////////////////////////////////////////////////////////
-// German (Germany) resources
-
-#if !defined(AFX_RESOURCE_DLL) || defined(AFX_TARG_DEU)
-LANGUAGE LANG_GERMAN, SUBLANG_GERMAN
-
-#ifdef APSTUDIO_INVOKED
-/////////////////////////////////////////////////////////////////////////////
-//
-// TEXTINCLUDE
-//
-
-1 TEXTINCLUDE
-BEGIN
-    "resource.h\0"
-END
-
-2 TEXTINCLUDE
-BEGIN
-    "#include ""winres.h""\r\n"
-    "\0"
-END
-
-3 TEXTINCLUDE
-BEGIN
-    "\r\n"
-    "\0"
-END
-
-#endif    // APSTUDIO_INVOKED
-
-#endif    // German (Germany) resources
 /////////////////////////////////////////////////////////////////////////////
 
 

@@ -37,11 +37,11 @@ There's nothing to set up after install. It sits in the system tray and stays ou
 
 Everyday clicks feel instant.
 
-Drag protection is the one exception. When you release a drag, it can take 150–165 ms to register, and that delay is how MouseFix tells a drag from a bounce. It's on for the left button by default.
+Drag/long-press protection is the one exception. When a press is held for more than 200 ms, or when you release a drag, it can take 150–165 ms to register, and that delay is how MouseFix tells a drag or a long press from a bounce. It's on for the left button by default.
 
 ## Install
 
-Requires Windows 10 or later, 64-bit (x64 or ARM64).
+Requires Windows 10 version 1809 (build 17763) or later, 64-bit (x64 or ARM64).
 
 | | [Microsoft Store](https://apps.microsoft.com/detail/9PD5WFXK17TT) | Build from source |
 | :--- | :--- | :--- |
@@ -52,13 +52,13 @@ Requires Windows 10 or later, 64-bit (x64 or ARM64).
 | Startup | On by default; turn it off in `Settings > Apps > Startup` | Not registered; run `add_to_startup.ps1` once |
 | Best for | Installing once and forgetting about it | Reading the code, running your own build |
 
-Both columns come from the same codebase, and the Store build is compiled from this repository. Currently 1.0.13; see [CHANGELOG.md](CHANGELOG.md) for older changes.
+Both columns come from the same codebase, and the Store build is compiled from this repository. Currently 1.0.15; see [CHANGELOG.md](CHANGELOG.md) for older changes.
 
 <details>
 <summary>Build from source</summary>
 
 1. Open `MouseFix/MouseFix.sln` in Visual Studio 2022.
-2. Build `Release` for `x64` or `ARM64`. MouseFix is 64-bit only, so there is no x86 release; `build_release.bat x64 ARM64` builds both architectures.
+2. Build `Release` for `x64` or `ARM64`. MouseFix is 64-bit only, so there is no x86 release; run `build_release.bat` with no arguments to build both architectures.
 3. Put `add_to_startup.ps1` next to the exe and run it once:
    `powershell -ExecutionPolicy Bypass -File .\add_to_startup.ps1 -Path .\MouseFix-x64.exe`
    Undo it with `.\add_to_startup.ps1 -Remove`; the default is a Startup folder shortcut, and `-Method Registry` writes the current user's Run entry.
@@ -77,11 +77,11 @@ There's also a legacy build: v1.0.4 on the [Releases](https://github.com/matresh
 | Office | 60 ms | 35 ms |
 | Strict | 40 ms | 20 ms |
 
-Every mouse ages differently, so left, right, middle, X1, X2, and the wheel each get their own threshold, adjustable from 1 to 200 ms.
+Every mouse ages differently, so left, right, middle, X1, X2, and the wheel each get their own threshold, adjustable from 1–200 ms.
 
-Since 1.0.9, Smart Drag protection can be switched on or off per button. By default it's on for the left button only. If a gesture tool starts a program when a button is released, turn Smart Drag off for that button; the delayed release can keep the launched window from taking the foreground.
+Since 1.0.9, drag/long-press protection (Smart Drag) can be switched on or off per button. By default it's on for the left button only. If a gesture tool starts a program when a button is released, turn drag/long-press protection off for that button; the delayed release can keep the launched window from taking the foreground.
 
-When the foreground app runs as administrator, MouseFix lets the drag release through. Windows does not allow a normal-integrity process to inject input into a higher-integrity window, and holding that release would leave the button stuck. Click and wheel filtering still work.
+When the foreground app runs as administrator, MouseFix lets the drag/long-press release through. Windows does not allow a normal-integrity process to inject input into a higher-integrity window, and holding that release would leave the button stuck. Click and wheel filtering still work.
 
 <img src="assets/presets-en.jpg" alt="MouseFix threshold presets" width="100%">
 
@@ -91,11 +91,13 @@ Start with one of the three presets. If the double-clicks stop, you're done. Rai
 
 **How do I quit MouseFix?** Right-click the tray icon and choose Exit. The process exits within a second, even if a Store license query never returns.
 
-**One button still misbehaves, or I want to test without MouseFix.** Open the tray menu and choose "Disable All" to stop filtering, or turn drag protection off per button in the same menu. Both are remembered.
+**What happens when the trial ends?** Filtering pauses, and the tray menu and tooltip say so. Buy the full version in the Microsoft Store, then restart MouseFix to resume filtering.
+
+**One button still misbehaves, or I want to test without MouseFix.** Open the tray menu and choose "Disable all" to stop filtering, or turn drag/long-press protection off per button in the same menu. Both are remembered.
 
 **The double-clicks came back.** Security software can block the low-level mouse hook. Check whether MouseFix was quarantined or silently blocked, allow it, and start it again; MouseFix does not fight for the hook.
 
-**The foreground window runs as administrator.** A normal-integrity process cannot inject input into a higher-integrity window, so MouseFix passes the drag release through there. Click and wheel filtering still work.
+**The foreground window runs as administrator.** A normal-integrity process cannot inject input into a higher-integrity window, so MouseFix passes the drag/long-press release through there. Click and wheel filtering still work.
 
 **Where are the logs?** Release builds contain no logging code. Debug builds report through the debugger output; read it with DebugView or Visual Studio.
 
@@ -107,11 +109,15 @@ If MouseFix got you a few more years out of your mouse, a copy from the Store is
 
 The source stays open regardless, and you're welcome to build it yourself.
 
+## Languages
+
+The interface is English and Simplified Chinese, following the Windows display language. Any other display language — including Traditional Chinese — falls back to English.
+
 ## Privacy
 
-MouseFix collects no telemetry and stores no mouse events. Settings and the cumulative blocked count stay on your PC.
+MouseFix collects no telemetry and stores no mouse events. Settings and the cumulative blocked count are stored locally on your PC. This-session statistics live in memory and are cleared when MouseFix exits. The tray menu opens the statistics window, which shows Blocked this session and Cumulative blocked; **Reset session stats** clears only this session and keeps the cumulative total. Since 1.0.15 the cumulative count also includes drag/long-press protection, so it can grow faster after an upgrade than it did before.
 
-The app reads the Windows Store license once when it starts; there are no runtime re-checks. Buying in the Store does not take effect while MouseFix is running, so restart it to resume filtering. That system API may use the network, but it does not carry mouse data. A browser or mail app opens only when you choose a Store, GitHub or email link.
+The app reads the Windows Store license once when it starts; there are no runtime re-checks. Buying in the Store does not take effect while MouseFix is running, so restart it to resume filtering. That system API may use the network, but it does not carry mouse data. A browser or mail app opens only when you choose a Store or email link. In the About window, **Buy in store** appears only while the license is trial or expired.
 
 Release builds contain no logging code.
 
@@ -119,4 +125,6 @@ Release builds contain no logging code.
 
 MIT License. Originally by [marvinlehmann](https://github.com/marvinlehmann); now maintained by Hank Li ([matreshka15](https://github.com/matreshka15)).
 
-If something misbehaves, open an [issue](https://github.com/matreshka15/MouseFix/issues). The mouse model, Windows version and threshold you used make it reproducible.
+If something misbehaves, email [matreshka999@icloud.com](mailto:matreshka999@icloud.com). The About window's **Email feedback** button opens a mail compose page addressed to the same inbox. Include the mouse model, Windows version and threshold you used so it's reproducible.
+
+The [GitHub repository](https://github.com/matreshka15/MouseFix) and [Releases](https://github.com/matreshka15/MouseFix/releases) stay up for source and older builds.

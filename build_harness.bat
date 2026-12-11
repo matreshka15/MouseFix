@@ -13,8 +13,8 @@ if not defined VSPATH (
 call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat" >nul
 if errorlevel 1 exit /b 1
 cd /d "%~dp0MouseFix\tests"
-cl /nologo /W3 /MT /O2 /I "..\src\core" replay_harness.c "..\src\core\debouncer.c" "..\src\core\input_target.c" user32.lib advapi32.lib /Fe:replay_harness.exe
+cl /nologo /W4 /WX /MT /O2 /I "..\src\core" replay_harness.c "..\src\core\debouncer.c" "..\src\core\time_manager.c" "..\src\core\input_target.c" user32.lib advapi32.lib /Fe:replay_harness.exe
 if errorlevel 1 exit /b 1
-cl /nologo /W3 /MT /O2 elevated_target.c user32.lib shell32.lib /Fe:elevated_target.exe
+cl /nologo /W4 /WX /MT /O2 elevated_target.c user32.lib shell32.lib /Fe:elevated_target.exe
 if errorlevel 1 exit /b 1
-cl /nologo /W3 /MT /O2 /I "..\src\core" elevated_harness.c "..\src\core\debouncer.c" "..\src\core\input_target.c" user32.lib advapi32.lib /Fe:elevated_harness.exe
+cl /nologo /W4 /WX /MT /O2 /I "..\src\core" elevated_harness.c "..\src\core\debouncer.c" "..\src\core\time_manager.c" "..\src\core\input_target.c" user32.lib advapi32.lib /Fe:elevated_harness.exe

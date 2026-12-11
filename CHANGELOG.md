@@ -2,6 +2,64 @@
 
 MouseFix ships through the Microsoft Store. This file records what changed in the source.
 
+## 1.0.15 — 2026-12-11
+
+- The tray menu's About entry now opens a compact native About window instead of a submenu. The window shows the version and channel (Microsoft Store or portable) plus the copyright, and offers Copy diagnostics and Email feedback, with Buy in store while the license is trial or expired.
+- The tray menu's cumulative blocked count is now a clickable entry that opens the Blocking statistics window: Blocked this session and Cumulative blocked, a breakdown per block type (Accidental double-click, Drag/long-press protection, Wheel reversal) with percentages, and a buttons-and-wheel breakdown. Reset session stats clears only this session and keeps the cumulative total; an empty session has its own layout.
+- Smart Drag releases that are caught are now counted as drag blocks. Since 1.0.15 the cumulative blocked count includes drag/long-press protection, so it can grow faster after an upgrade; until now only accidental double-clicks and wheel reversals were counted.
+- Wording pass in both languages: menu commands and buttons use sentence case, milliseconds are written with a space (50 ms / 50 毫秒), and the statistics copy uses Cumulative blocked, Blocked this session and Reset session stats.
+- The interface is English and Simplified Chinese and follows the Windows display language; other display languages, including Traditional Chinese, fall back to English.
+- Copyright now reads CodingTech. The executable's Company metadata was already CodingTech and is unchanged.
+- The About window's footer divider, buttons and copyright now share one footer block, removing 20px of empty space.
+- Email feedback now opens a mail compose page addressed to matreshka999@icloud.com instead of the GitHub Issues page.
+- Both statistics breakdown headings are scoped with "This session", so session counts cannot be read as totals.
+- About and Blocking statistics are tool windows, so they no longer appear in the taskbar or Alt+Tab, and resetting from the tray refreshes an open statistics window.
+
+中文
+
+- 托盘菜单的「关于」改为打开一个紧凑的原生关于窗口，不再展开二级菜单。窗口显示版本、渠道（Microsoft Store 版 / 便携版）与版权，并提供「复制诊断信息」与「邮件反馈」；试用中或试用过期时还会出现「前往购买」。
+- 托盘菜单的累计拦截数改为可点击项，点击打开「拦截统计」窗口：本次运行被拦截的事件与累计拦截、按拦截类型（误双击 / 拖拽/长按保护 / 滚轮反向）的占比、以及按键与滚轮的分布。「重置本次统计」只清本次、保留累计；本次无数据时使用单独的空态布局。
+- 被 Smart Drag 接住的松开现在计入拖拽类型。从 1.0.15 起，累计拦截也包含拖拽/长按保护，升级后累计数字可能比之前涨得更快；此前只统计误双击与滚轮反向。
+- 中英文案统一收口：菜单命令与按钮改为 sentence case，毫秒前加空格（50 ms / 50 毫秒），统计文案统一为累计拦截、本次运行被拦截的事件、重置本次统计。
+- 界面为 English 与简体中文，跟随 Windows 显示语言；其他显示语言（包括繁体中文）回退到 English。
+- 版权信息改为 CodingTech。可执行文件的公司元数据本来就是 CodingTech，保持不变。
+- 关于窗口的页脚分隔线、按钮与版权收进同一块页脚区域，去掉多余的 20px 空白。
+- 「邮件反馈」改为打开邮件写信页，收件人为 matreshka999@icloud.com，不再跳转 GitHub Issues。
+- 统计窗口两个分类标题都加上「本次运行」限定，避免本次数字被读成累计。
+- 关于与统计窗口改为工具窗口，不再出现在任务栏和 Alt+Tab 中；从托盘重置统计会刷新已经打开的统计窗口。
+
+## 1.0.14 — 2026-12-10
+
+- The tray icon and shell calls now run on a background worker. The thread that installs the global mouse hook no longer makes Shell calls, so a slow Explorer or a hung Store query cannot freeze input; initialization installs the hook last, and the "never block the hook thread" rule is written down next to the hook.
+- Once the trial has ended, the tray menu greys out the filtering controls and says filtering is paused, and the tooltip agrees; a threshold can no longer look changeable while nothing filters.
+- Starting a second instance retries a copy that is still shutting down instead of reporting it as running, and still reports a failed hand-off (an elevated instance, or a process that cannot exit in time) instead of closing silently.
+- After an unlock or resume from sleep, a recovery release that hits a full injection queue is retried instead of dropped, so the first real click is not swallowed.
+- A press that arrives after a queued drag release is replayed instead of being swallowed.
+- A reversed wheel notch is blocked once per reversal instead of eating the whole notch.
+- On exit, a button still held gets its release flushed even when the injector stops late.
+- The first-run and trial-ended balloons record "shown" only after the notification succeeds, so an Explorer restart does not lose them.
+- The review prompt defaults to "No thanks" and closes with Esc.
+- The hook path caches the target window's integrity level instead of querying it for every event.
+- Removed dead code and the duplicated time and threshold sources; the debouncer and the quick-threshold menu each read one source.
+- Engineering: test and harness builds are /W4 /WX, `run_tests.ps1` gates on the exact test and check counts and fails on a mismatch, `package.ps1` rebuilds before packaging and writes `sha256.txt`, `verify.ps1 -ExpectedSha256` pins the bundle hash, and CI publishes the bundle, its hash and the source commit with the tag run. The version still comes from a single macro; x86 configurations stay for manual builds but the default release is still x64 + ARM64.
+- 108 test groups, 606 assertions, all passing in a normal account; restricted accounts run 582 checks with 6 skips. Release evidence: [docs/releases/1.0.14-verification.md](docs/releases/1.0.14-verification.md).
+
+中文
+
+- 托盘图标和 Shell 调用移到后台 worker 线程。安装全局鼠标钩子的线程不再调用 Shell 接口，资源管理器变慢或商店查询卡死都不会冻结输入；初始化把装钩子放到最后，并把「钩子线程不得阻塞」这条不变量写在钩子模块旁。
+- 试用结束后，托盘菜单把过滤相关项置灰、标明过滤已暂停，tooltip 与之一致；不会再出现「阈值看起来能改，但其实没有过滤」。
+- 启动第二个实例时，旧实例还在退出就重试交接，不再当成「正在运行」；交接失败（已有提权实例，或旧进程来不及退出）仍然明确提示，不再静默退出。
+- 解锁或从休眠恢复后，补发松开时遇到注入队列满会重试而不是丢弃，恢复后的第一次真实点击不会被吞掉。
+- 拖拽松开已排队后又到来的按下会被重放，不再被吞掉。
+- 滚轮反向只拦截一次，不会把整格都吃掉。
+- 退出时即使注入线程停得晚，仍会补发仍按着的按键。
+- 首启和试用到期气球只有在通知真正发出后才记录「已显示」，资源管理器重启后不会再丢。
+- 评价弹窗默认按钮是「不用了，谢谢」，Esc 可关闭。
+- 钩子路径缓存目标窗口的完整性级别，不再每个事件都查询。
+- 清掉死代码，并把时间源和阈值表合并到唯一来源：debouncer 与快捷阈值菜单不再各存一份。
+- 工程改动：测试和 harness 构建启用 /W4 /WX，`run_tests.ps1` 对测试组数和断言数做门禁、不符即失败；`package.ps1` 打包前先重建并写 `sha256.txt`，`verify.ps1 -ExpectedSha256` 固定 bundle 哈希，CI 随 tag 发布 bundle、哈希与源码 commit。版本号仍由同一个宏派生；x86 配置保留给手动构建，默认发布仍是 x64 + ARM64。
+- 108 组、606 项断言，正常账户全部通过；受限账户跑 582 项、跳过 6 项。发布证据见 [docs/releases/1.0.14-verification.md](docs/releases/1.0.14-verification.md)。
+
 ## 1.0.13 — 2026-12-09
 
 - Read the Store license once at startup. Opening the tray menu no longer re-queries it; after buying in the Store, restart MouseFix to resume filtering, and the menu and the trial-ended hint say so.
