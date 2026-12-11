@@ -1338,7 +1338,14 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		}
 		if (LOWORD(wParam) == IDM_RESET_STATS)
 		{
+			/* Reset the session counters, then let an already-open statistics
+			   window render the empty state in place (Spec §5 D7): the tray
+			   menu can run while that window's modal loop is up. */
+			StatsSnapshot snapshot;
+
 			ResetStatistics(NULL, NULL);
+			CaptureStatsSnapshot(&snapshot);
+			stats_window_refresh_if_open(&snapshot);
 			return 0;
 		}
 		if (LOWORD(wParam) == IDM_PRESET_DEFAULT)
@@ -1689,14 +1696,17 @@ static bool ResetStatistics(void *ctx, StatsSnapshot *next)
 	return true;
 }
 
-/* Open the statistics window. Re-entry is ignored: the local modal loop can
-   still dispatch a second menu command. */
+/* Open the statistics window. A second command while the local modal loop runs
+   brings the open window forward instead of opening a duplicate. */
 static void ShowStatsWindow(void)
 {
 	StatsSnapshot snapshot;
 
 	if (g_app.modal_depth > 0)
+	{
+		stats_window_focus_existing();
 		return;
+	}
 
 	CaptureStatsSnapshot(&snapshot);
 	g_app.modal_depth++;
@@ -1705,8 +1715,9 @@ static void ShowStatsWindow(void)
 	g_app.modal_depth--;
 }
 
-/* Open the About window and run the action it returns. Re-entry is ignored:
-   the local modal loop can still dispatch a second menu command. */
+/* Open the About window and run the action it returns. A second command while
+   the local modal loop runs brings the open window forward instead of opening
+   a duplicate. */
 static void ShowAboutDialog(void)
 {
 	wchar_t version[16];
@@ -1718,7 +1729,10 @@ static void ShowAboutDialog(void)
 	AboutAction action;
 
 	if (g_app.modal_depth > 0)
+	{
+		about_window_focus_existing();
 		return;
+	}
 
 	version_line[0] = L'\0';
 	trial_line[0] = L'\0';

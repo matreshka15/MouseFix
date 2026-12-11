@@ -37,3 +37,9 @@ typedef enum
    ABOUT_ACTION_NONE. The caller keeps the strings in AboutWindowInfo alive for
    the duration of the call. owner is the main MouseFix window. */
 AboutAction about_window_show(HWND owner, const AboutWindowInfo *info);
+
+/* Bring an already-open About window to the foreground (Spec §6). The tray
+   menu stays usable while the window's modal loop runs, so a second About
+   command must not open a duplicate: restore it if minimized, then make it
+   foreground. Returns false when no About window is open. */
+bool about_window_focus_existing(void);

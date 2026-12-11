@@ -40,3 +40,15 @@ typedef bool (*StatsResetFn)(void *ctx, StatsSnapshot *next);
    on_reset/ctx may be NULL: the reset button is then hidden. owner is the main
    MouseFix window. Returns true when the window ran. */
 bool stats_window_show(HWND owner, const StatsSnapshot *snapshot, StatsResetFn on_reset, void *ctx);
+
+/* Bring an already-open statistics window to the foreground (Spec §6). The
+   tray menu stays usable while the window's modal loop runs, so a second
+   Stats command must not open a duplicate: restore it if minimized, then make
+   it foreground. Returns false when no statistics window is open. */
+bool stats_window_focus_existing(void);
+
+/* Render snapshot in an already-open statistics window without closing or
+   reopening it (Spec §5 D7). The tray Reset command calls this after resetting
+   the counters; the window copies the snapshot and repaints in place before
+   this function returns. A NULL snapshot or no open window is a no-op. */
+void stats_window_refresh_if_open(const StatsSnapshot *snapshot);

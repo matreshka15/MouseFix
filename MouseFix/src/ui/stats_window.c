@@ -21,6 +21,11 @@
 #define STATS_KEYS_BUFFER_SIZE 256
 #define STATS_TEXT_BUFFER_SIZE 128
 
+/* Private same-thread message: the tray Reset command asks an already-open
+   window to render a fresh snapshot in place (Spec §5 D7). WM_APP+1 is outside
+   the WM_USER ids menu_ids.h assigns. */
+#define STATS_REFRESH_MESSAGE (WM_APP + 1)
+
 /* Control ids. The reset button is not IDOK/IDCANCEL: only the title-bar close
    button and Esc close the window. */
 #define ID_STATS_RESET 3000
@@ -632,6 +637,15 @@ static LRESULT CALLBACK StatsWindowProc(HWND hwnd, UINT message, WPARAM wParam, 
 
     switch (message)
     {
+    case STATS_REFRESH_MESSAGE:
+        /* Copy first: the snapshot pointer is only valid for this call. */
+        if (state && lParam)
+        {
+            state->current = *(const StatsSnapshot *)lParam;
+            stats_apply_snapshot(state, hwnd);
+        }
+        return 0;
+
     case WM_COMMAND:
         if (!state)
             break;
@@ -748,7 +762,7 @@ bool stats_window_show(HWND owner, const StatsSnapshot *snapshot, StatsResetFn o
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return false;
 
-    hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, STATS_WINDOW_CLASS_NAME,
+    hwnd = CreateWindowExW(WS_EX_CONTROLPARENT | WS_EX_TOOLWINDOW, STATS_WINDOW_CLASS_NAME,
                            loc_str(LOC_STATS_TITLE),
                            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                            CW_USEDEFAULT, CW_USEDEFAULT, 320, 200,
@@ -794,4 +808,30 @@ bool stats_window_show(HWND owner, const StatsSnapshot *snapshot, StatsResetFn o
         DestroyWindow(hwnd);
     stats_destroy_fonts(&state);
     return true;
+}
+
+bool stats_window_focus_existing(void)
+{
+    HWND hwnd = FindWindowW(STATS_WINDOW_CLASS_NAME, NULL);
+
+    if (!hwnd)
+        return false;
+    if (IsIconic(hwnd))
+        ShowWindow(hwnd, SW_RESTORE);
+    SetForegroundWindow(hwnd);
+    return true;
+}
+
+void stats_window_refresh_if_open(const StatsSnapshot *snapshot)
+{
+    HWND hwnd;
+
+    if (!snapshot)
+        return;
+    hwnd = FindWindowW(STATS_WINDOW_CLASS_NAME, NULL);
+    if (!hwnd)
+        return;
+    /* Same thread: the window's modal loop still dispatches this, so the new
+       snapshot is rendered before the tray command returns. */
+    SendMessageW(hwnd, STATS_REFRESH_MESSAGE, 0, (LPARAM)snapshot);
 }

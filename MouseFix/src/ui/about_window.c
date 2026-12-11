@@ -440,7 +440,7 @@ AboutAction about_window_show(HWND owner, const AboutWindowInfo *info)
 	if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
 		return ABOUT_ACTION_NONE;
 
-	hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, ABOUT_WINDOW_CLASS_NAME,
+	hwnd = CreateWindowExW(WS_EX_CONTROLPARENT | WS_EX_TOOLWINDOW, ABOUT_WINDOW_CLASS_NAME,
 						   loc_str(LOC_ABOUT_WINDOW_TITLE),
 						   WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
 						   CW_USEDEFAULT, CW_USEDEFAULT, 320, 200,
@@ -490,4 +490,16 @@ AboutAction about_window_show(HWND owner, const AboutWindowInfo *info)
 		DestroyIcon(state.icon);
 
 	return state.action;
+}
+
+bool about_window_focus_existing(void)
+{
+	HWND hwnd = FindWindowW(ABOUT_WINDOW_CLASS_NAME, NULL);
+
+	if (!hwnd)
+		return false;
+	if (IsIconic(hwnd))
+		ShowWindow(hwnd, SW_RESTORE);
+	SetForegroundWindow(hwnd);
+	return true;
 }
