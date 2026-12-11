@@ -783,7 +783,7 @@ int main(void)
             {LOC_STATS_TYPE_DRAG, "LOC_STATS_TYPE_DRAG", L"Drag / long-press guard",
              L"拖拽/长按保护"},
             {LOC_STATS_TYPE_DRAG_DESC, "LOC_STATS_TYPE_DRAG_DESC",
-             L"A held press (>200ms) or drag is protected and replayed",
+             L"Held >200ms or dragged: protected and replayed",
              L"按住超过 200ms 或拖动，松手会被保护并回放"},
             {LOC_STATS_TYPE_WHEEL, "LOC_STATS_TYPE_WHEEL", L"Wheel jitter", L"滚轮倒跳"},
             {LOC_STATS_TYPE_WHEEL_DESC, "LOC_STATS_TYPE_WHEEL_DESC",

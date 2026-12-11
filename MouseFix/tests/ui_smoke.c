@@ -22,6 +22,7 @@
 
 #include "../src/ui/about_window.h"
 #include "../src/ui/stats_window.h"
+#include "../src/utils/localization.h"
 
 /* Window class names from about_window.c / stats_window.c. The windows'
    *_window_focus_existing() helpers already treat them as a lookup contract. */
@@ -48,13 +49,17 @@
 
 /* Statistics layout geometry from ui_geometry.h, at the 96-DPI reference. The
    1.0.15 truncation fix (Spec §11.9) needs the usable width of a type
-   description: it sits at x=40 while the right-aligned percentage column
-   starts at W-24-100=346, so at 96 DPI the text gets 346-8-40=298 px. The smoke
+   description: it sits at x=40 while the right-aligned percentage column starts
+   at (W-24)-100=346, so at 96 DPI the text gets 346-8-40=298 px. The smoke
    duplicates these numbers on purpose (it links no layout header) and derives
-   the budget from the controls' actual rects, not from this arithmetic. */
+   the budget from the controls' actual rects, not from this arithmetic. The
+   probe must compose the values exactly like ui_make_stats_layout() (separate
+   MulDiv per term) or 125% DPI rounding moves the row tops by a pixel. */
 #define STATS_TYPE_ROWS 3
+#define STATS_WIDTH 470
+#define STATS_MARGIN 24
+#define STATS_TYPE_COLUMN_WIDTH 100
 #define STATS_DESC_LEFT 40
-#define STATS_PERCENT_LEFT 346
 #define STATS_ROW_TOP 136
 #define STATS_ROW_STEP 46
 #define STATS_DESC_TOP_OFFSET 18
@@ -324,9 +329,14 @@ static BOOL CALLBACK probe_type_rows_proc(HWND child, LPARAM lparam)
     for (int i = 0; i < STATS_TYPE_ROWS; i++)
     {
         int desc_left = MulDiv(STATS_DESC_LEFT, (int)probe->dpi, 96);
-        int percent_left = MulDiv(STATS_PERCENT_LEFT, (int)probe->dpi, 96);
-        int row_top = MulDiv(STATS_ROW_TOP + i * STATS_ROW_STEP + STATS_DESC_TOP_OFFSET,
-                             (int)probe->dpi, 96);
+        int right_edge = MulDiv(STATS_WIDTH, (int)probe->dpi, 96) -
+                         MulDiv(STATS_MARGIN, (int)probe->dpi, 96);
+        int percent_left = right_edge - MulDiv(STATS_TYPE_COLUMN_WIDTH, (int)probe->dpi, 96);
+        /* Same composition as ui_make_stats_layout(): an independent
+           MulDiv(row_top + i*step + offset) differs at 125% DPI. */
+        int row_top = MulDiv(STATS_ROW_TOP, (int)probe->dpi, 96) +
+                      i * MulDiv(STATS_ROW_STEP, (int)probe->dpi, 96) +
+                      MulDiv(STATS_DESC_TOP_OFFSET, (int)probe->dpi, 96);
 
         if (rect.left == desc_left && rect.top == row_top && rect.bottom > rect.top)
         {
@@ -380,11 +390,19 @@ static int measure_static_text(HWND control)
    wide enough to run under the right-aligned percentage column, so the layout
    cannot clip it at the column edge. Assert the measured text width fits the
    real gap between the description's left edge and the percentage's left edge
-   minus 8 px. This fails if the previous long copy (388 px at 96 DPI) returns. */
+   minus 8 px. Covers BOTH languages regardless of the host display language:
+   the guard saves the displayed text, temporarily installs the localized EN and
+   ZH copy (loc_set_language + loc_str), measures each with the STATIC's own
+   WM_GETFONT font, and restores the displayed text. It fails on the pre-C1 long
+   copy (388 px at 96 DPI) and on any translation that overruns the column. */
 static void check_type_description_widths(HWND hwnd, UINT dpi)
 {
     static const char *const row_names[STATS_TYPE_ROWS] = {"bounce", "drag", "wheel"};
+    static const char *const language_names[2] = {"EN", "ZH"};
+    static const LocId desc_ids[STATS_TYPE_ROWS] = {
+        LOC_STATS_TYPE_BOUNCE_DESC, LOC_STATS_TYPE_DRAG_DESC, LOC_STATS_TYPE_WHEEL_DESC};
     TypeRowProbe probe;
+    wchar_t displayed[128];
     char name[200];
 
     ZeroMemory(&probe, sizeof(probe));
@@ -394,17 +412,34 @@ static void check_type_description_widths(HWND hwnd, UINT dpi)
 
     for (int i = 0; i < STATS_TYPE_ROWS; i++)
     {
-        int width = measure_static_text(probe.desc[i]);
         int available = (int)probe.percent_rect[i].left -
                         MulDiv(STATS_DESC_PERCENT_GAP, (int)dpi, 96) -
                         (int)probe.desc_rect[i].left;
 
-        snprintf(name, sizeof(name),
-                 "Stats: %s description fits the percent column (%d <= %d px at %u DPI)",
-                 row_names[i], width, available, dpi);
-        check(probe.desc[i] != NULL && probe.percent[i] != NULL &&
-              width > 0 && available > 0 && width <= available, name);
+        displayed[0] = L'\0';
+        if (probe.desc[i])
+            GetWindowTextW(probe.desc[i], displayed, ARRAYSIZE(displayed));
+
+        for (int lang = 0; lang < 2; lang++)
+        {
+            int width;
+            loc_set_language(lang);
+            if (probe.desc[i])
+                SetWindowTextW(probe.desc[i], loc_str(desc_ids[i]));
+            width = measure_static_text(probe.desc[i]);
+            snprintf(name, sizeof(name),
+                     "Stats: %s description fits the percent column in %s (%d <= %d px at %u DPI)",
+                     row_names[i], language_names[lang], width, available, dpi);
+            check(probe.desc[i] != NULL && probe.percent[i] != NULL &&
+                  width > 0 && available > 0 && width <= available, name);
+        }
+
+        /* Put the real displayed copy back before the next row and before the
+           rest of the stats scene runs. */
+        if (probe.desc[i])
+            SetWindowTextW(probe.desc[i], displayed);
     }
+    loc_set_language(-1);
 }
 
 static DWORD WINAPI about_store_worker(LPVOID unused)

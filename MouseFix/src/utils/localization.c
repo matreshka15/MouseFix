@@ -83,7 +83,7 @@ static const wchar_t *const STRINGS_EN[LOC_COUNT] = {
     L"Double-click bounce",
     L"One click reported as two",
     L"Drag / long-press guard",
-    L"A held press (>200ms) or drag is protected and replayed",
+    L"Held >200ms or dragged: protected and replayed",
     L"Wheel jitter",
     L"A reversed wheel step was corrected",
     L"This session · by button",
