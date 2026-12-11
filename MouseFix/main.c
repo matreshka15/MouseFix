@@ -1743,6 +1743,9 @@ static void ShowAboutDialog(void)
 
 	info.version_line = version_line;
 	info.trial_line = trial;
+	/* D5: the store entry point only appears for the trial/expired states. */
+	info.show_store = (g_app.license.state == STORE_LICENSE_TRIAL ||
+					   g_app.license.state == STORE_LICENSE_EXPIRED);
 
 	g_app.modal_depth++;
 	action = about_window_show(g_app.hWnd, &info);

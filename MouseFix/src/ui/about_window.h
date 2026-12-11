@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <stdbool.h>
 #include <windows.h>
 
 /* The compact native "About MouseFix" window from Spec §4 (1.0.15). All of its
@@ -15,6 +16,11 @@ typedef struct
     const wchar_t *version_line;
     /* Trial/expired line; NULL hides the extra line (full or unknown license). */
     const wchar_t *trial_line;
+    /* Gate for the store button, appended after trial_line: true creates the
+       three-button row (copy, issues, store), false the two-button row (copy,
+       issues, right-aligned). The caller sets it only for the trial/expired
+       license states, so full/unknown users get no store entry point. */
+    bool show_store;
 } AboutWindowInfo;
 
 typedef enum
@@ -22,6 +28,7 @@ typedef enum
     ABOUT_ACTION_NONE = 0,
     ABOUT_ACTION_COPY_DIAGNOSTICS,
     ABOUT_ACTION_REPORT_ISSUE,
+    /* Only possible when AboutWindowInfo.show_store created the button. */
     ABOUT_ACTION_OPEN_STORE
 } AboutAction;
 

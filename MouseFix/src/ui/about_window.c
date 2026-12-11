@@ -64,6 +64,13 @@ static int about_scale(const AboutWindowState *state)
 	return (int)(state->dpi ? state->dpi : 96);
 }
 
+/* D5: the store button is only created for the trial/expired license states,
+   so full/unknown users have a two-button footer and no store entry point. */
+static bool about_show_store(const AboutWindowState *state)
+{
+	return state->info && state->info->show_store;
+}
+
 /* 11.5px and 10.5px from Spec §8 have no exact integer pixel height to pass to
    ui_theme_create_font; they round to 12 and 11. */
 static void about_create_fonts(AboutWindowState *state)
@@ -190,9 +197,17 @@ static bool about_create_children(AboutWindowState *state, HINSTANCE instance)
 	state->buttons[1] = CreateWindowExW(0, L"BUTTON", loc_str(LOC_HELP_ISSUES),
 										WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
 										0, 0, 0, 0, hwnd, (HMENU)ID_ABOUT_ISSUES, instance, NULL);
-	state->buttons[2] = CreateWindowExW(0, L"BUTTON", loc_str(LOC_ABOUT_OPEN_STORE),
-										WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-										0, 0, 0, 0, hwnd, (HMENU)ID_ABOUT_STORE, instance, NULL);
+	/* Tab order is copy -> issues -> store. The store button exists only for
+	   AboutWindowInfo.show_store (trial/expired), so a full/unknown license has
+	   a two-button row and can never return ABOUT_ACTION_OPEN_STORE; buttons[2]
+	   stays NULL, which leaves an empty layout rect and about_move_control
+	   skips. */
+	if (about_show_store(state))
+	{
+		state->buttons[2] = CreateWindowExW(0, L"BUTTON", loc_str(LOC_ABOUT_OPEN_STORE),
+											WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+											0, 0, 0, 0, hwnd, (HMENU)ID_ABOUT_STORE, instance, NULL);
+	}
 	for (int i = 0; i < (int)ARRAYSIZE(state->buttons); i++)
 	{
 		if (state->buttons[i])
@@ -200,7 +215,8 @@ static bool about_create_children(AboutWindowState *state, HINSTANCE instance)
 	}
 
 	return state->h_icon && state->h_name && state->h_version && state->h_copyright &&
-		   state->buttons[0] && state->buttons[1] && state->buttons[2] &&
+		   state->buttons[0] && state->buttons[1] &&
+		   (!about_show_store(state) || state->buttons[2]) &&
 		   (!trial || state->h_trial);
 }
 
@@ -229,14 +245,20 @@ static void about_layout_controls(AboutWindowState *state, HWND hwnd)
 {
 	int scale = about_scale(state);
 	bool trial = state->info && state->info->trial_line;
+	int button_count = about_show_store(state) ? 3 : 2;
 	int widths[3];
 
-	/* Passed in the layout's left-to-right order: copy, issues, store. */
+	/* Passed in the layout's left-to-right order: copy, issues, store. Only
+	   the buttons that exist are measured; button_count tells the layout
+	   helper whether the rightmost button is store or issues. */
 	widths[0] = about_button_width(state, loc_str(LOC_ABOUT_COPY_DIAG));
 	widths[1] = about_button_width(state, loc_str(LOC_HELP_ISSUES));
-	widths[2] = about_button_width(state, loc_str(LOC_ABOUT_OPEN_STORE));
+	if (button_count == 3)
+		widths[2] = about_button_width(state, loc_str(LOC_ABOUT_OPEN_STORE));
+	else
+		widths[2] = 0;
 
-	state->layout = ui_make_about_layout(state->dpi, trial, widths, 3);
+	state->layout = ui_make_about_layout(state->dpi, trial, widths, button_count);
 
 	about_move_control(state->h_icon, &state->layout.icon);
 	about_move_control(state->h_name, &state->layout.name);
@@ -284,8 +306,13 @@ static LRESULT CALLBACK AboutWindowProc(HWND hwnd, UINT message, WPARAM wParam, 
 			DestroyWindow(hwnd);
 			return 0;
 		case ID_ABOUT_STORE:
-			state->action = ABOUT_ACTION_OPEN_STORE;
-			DestroyWindow(hwnd);
+			/* The control only exists when show_store created it, so this action
+			   can never be returned without the store button. */
+			if (about_show_store(state))
+			{
+				state->action = ABOUT_ACTION_OPEN_STORE;
+				DestroyWindow(hwnd);
+			}
 			return 0;
 		case IDCANCEL:
 			/* IsDialogMessage translates Esc here for a focused child; the
@@ -392,7 +419,7 @@ static LRESULT CALLBACK AboutWindowProc(HWND hwnd, UINT message, WPARAM wParam, 
 
 AboutAction about_window_show(HWND owner, const AboutWindowInfo *info)
 {
-	static const AboutWindowInfo empty_info = {NULL, NULL};
+	static const AboutWindowInfo empty_info = {NULL, NULL, false};
 	HINSTANCE instance = GetModuleHandleW(NULL);
 	WNDCLASSEXW wc;
 	HWND hwnd;

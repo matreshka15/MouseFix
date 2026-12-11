@@ -5,6 +5,7 @@
 #include "../src/core/settings_migration.h"
 #include "../src/utils/review_gate.h"
 #include "../src/ui/ui_geometry.h"
+#include "../src/ui/about_window.h"
 #include "../src/ui/tray_icon.h"
 #include "../menu_ids.h"
 #include "../src/ui/context_menu.h"
@@ -2519,8 +2520,8 @@ int main(void)
         int widths96[3] = {112, 88, 84};
         AboutLayout a = ui_make_about_layout(96, false, widths96, 3);
         CHECK(a.window.left == 0 && a.window.top == 0 &&
-              a.window.right == 460 && a.window.bottom == 208,
-              "about client size is 460x208");
+              a.window.right == 460 && a.window.bottom == 188,
+              "about client size is 460x188");
         CHECK(a.icon.left == 24 && a.icon.top == 19 &&
               a.icon.right == 56 && a.icon.bottom == 51,
               "icon is 32x32 at (24,19)");
@@ -2536,14 +2537,17 @@ int main(void)
               a.buttons[1].right - a.buttons[1].left == 88 &&
               a.buttons[0].right - a.buttons[0].left == 112,
               "each button uses its measured width");
-        CHECK(a.buttons[0].top == a.window.bottom - 52 && a.buttons[0].bottom - a.buttons[0].top == 28,
-              "buttons are 28px tall and sit at H-52");
-        CHECK(a.footer_separator.top == a.window.bottom - 84 &&
+        CHECK(a.buttons[0].top == 136 && a.buttons[0].bottom == 164,
+              "buttons sit at y=136 (H-52) and are 28px tall");
+        CHECK(a.footer_separator.top == 104 &&
               a.footer_separator.bottom == a.footer_separator.top + 1 &&
               a.footer_separator.left == 1 && a.footer_separator.right == 459,
-              "1px separator spans the client width at H-84");
-        CHECK(a.copyright.left == 24 && a.copyright.top == a.window.bottom - 20,
-              "copyright sits at (24, H-20)");
+              "1px separator spans the client width at y=104 (H-84)");
+        CHECK(a.copyright.left == 24 && a.copyright.top == 168 &&
+              a.copyright.bottom == 183,
+              "copyright owns the 15px row at (24, H-20)");
+        CHECK(a.copyright.top >= a.buttons[0].bottom + 4,
+              "the copyright starts at least 4px below the buttons");
         bool about_buttons_inside = true;
         for (int i = 0; i < 3; i++)
         {
@@ -2558,17 +2562,18 @@ int main(void)
     {
         int widths96[3] = {112, 88, 84};
         AboutLayout trial = ui_make_about_layout(96, true, widths96, 3);
-        CHECK(trial.window.right == 460 && trial.window.bottom == 234,
-              "trial client size is 460x234");
+        CHECK(trial.window.right == 460 && trial.window.bottom == 214,
+              "trial client size is 460x214");
         CHECK(trial.trial.left == 24 && trial.trial.top == 70,
               "trial line sits at (24,70)");
-        CHECK(trial.footer_separator.top == 234 - 84 && trial.buttons[0].top == 234 - 52,
-              "footer and buttons follow the taller client area");
+        CHECK(trial.footer_separator.top == 130 && trial.buttons[0].top == 162 &&
+              trial.copyright.top == 194,
+              "footer separator, buttons and copyright follow the 20px taller client");
 
         int widths120[3] = {MulDiv(112, 120, 96), MulDiv(88, 120, 96), MulDiv(84, 120, 96)};
         AboutLayout a = ui_make_about_layout(120, false, widths120, 3);
         CHECK(a.window.right == MulDiv(460, 120, 96) &&
-              a.window.bottom == MulDiv(208, 120, 96),
+              a.window.bottom == MulDiv(188, 120, 96),
               "about client size scales by 1.25");
         CHECK(a.icon.left == MulDiv(24, 120, 96) &&
               a.icon.bottom == MulDiv(51, 120, 96),
@@ -2577,6 +2582,17 @@ int main(void)
               "buttons stay 24 scaled px from the right edge");
         CHECK(a.footer_separator.top == a.window.bottom - MulDiv(84, 120, 96),
               "separator stays 84 scaled px above the bottom");
+        AboutLayout trial120 = ui_make_about_layout(120, true, widths120, 3);
+        CHECK(trial120.window.bottom == MulDiv(214, 120, 96),
+              "trial client height scales by 1.25");
+
+        int widths144[3] = {MulDiv(112, 144, 96), MulDiv(88, 144, 96), MulDiv(84, 144, 96)};
+        AboutLayout large = ui_make_about_layout(144, false, widths144, 3);
+        AboutLayout trial144 = ui_make_about_layout(144, true, widths144, 3);
+        CHECK(large.window.right == MulDiv(460, 144, 96) &&
+              large.window.bottom == MulDiv(188, 144, 96) &&
+              trial144.window.bottom == MulDiv(214, 144, 96),
+              "about client size scales by 1.5 for normal and trial");
         CHECK(ui_make_about_layout(0, false, widths96, 3).window.right == 460,
               "dpi 0 defaults to the 96 DPI reference");
         AboutLayout missing = ui_make_about_layout(96, false, NULL, 3);
@@ -2597,11 +2613,20 @@ int main(void)
         {
             bool trial = t == 1;
             AboutLayout a = ui_make_about_layout(96, trial, widths_en, 3);
-            char msg[128];
+            char msg[160];
 
             snprintf(msg, ARRAYSIZE(msg), "%s: copyright starts at least 4px below the buttons",
                      trial ? "trial" : "normal");
             CHECK(a.copyright.top >= a.buttons[0].bottom + 4, msg);
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: the three EN buttons do not overlap each other",
+                     trial ? "trial" : "normal");
+            CHECK(a.buttons[0].right < a.buttons[1].left &&
+                  a.buttons[1].right < a.buttons[2].left, msg);
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: the button row ends above the copyright row",
+                     trial ? "trial" : "normal");
+            CHECK(a.buttons[2].bottom <= a.copyright.top, msg);
 
             bool inside = true;
             const RECT *rects[] = {&a.icon, &a.name, &a.version, &a.trial,
@@ -2620,14 +2645,99 @@ int main(void)
 
         int widths_zh[3] = {112, 88, 84};
         AboutLayout zh = ui_make_about_layout(96, false, widths_zh, 3);
-        CHECK(zh.copyright.top >= zh.buttons[0].bottom + 4,
+        CHECK(zh.copyright.top >= zh.buttons[0].bottom + 4 && zh.window.bottom == 188,
               "the narrower ZH widths also keep the copyright on its own row");
+
+        int widths120[3] = {MulDiv(119, 120, 96), MulDiv(108, 120, 96), MulDiv(87, 120, 96)};
+        AboutLayout medium = ui_make_about_layout(120, false, widths120, 3);
+        CHECK(medium.window.bottom == MulDiv(188, 120, 96) &&
+              medium.footer_separator.top == medium.window.bottom - MulDiv(84, 120, 96) &&
+              medium.buttons[0].top == medium.window.bottom - MulDiv(52, 120, 96),
+              "the compact footer scales at 120 DPI");
 
         int widths144[3] = {MulDiv(119, 144, 96), MulDiv(108, 144, 96), MulDiv(87, 144, 96)};
         AboutLayout big = ui_make_about_layout(144, false, widths144, 3);
         CHECK(big.copyright.top >= big.buttons[0].bottom + MulDiv(4, 144, 96) &&
               big.copyright.bottom <= big.window.bottom,
               "the own-row layout and its 4px gap scale with DPI");
+    }
+
+    /* D5: full/unknown licenses pass button_count == 2, so the layout has to
+       right-align copy/issues and leave the store rect empty. */
+    TEST("About layout right-aligns the two-button footer without the store entry");
+    {
+        int widths_en[2] = {119, 108};
+
+        for (int t = 0; t < 2; t++)
+        {
+            bool trial = t == 1;
+            AboutLayout a = ui_make_about_layout(96, trial, widths_en, 2);
+            char msg[160];
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: the two-button client keeps the compact height",
+                     trial ? "trial" : "normal");
+            CHECK(a.window.right == 460 && a.window.bottom == (trial ? 214 : 188), msg);
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: issues becomes the rightmost button",
+                     trial ? "trial" : "normal");
+            CHECK(a.buttons[1].right == 436 && a.buttons[0].right + 8 == a.buttons[1].left, msg);
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: the hidden store rect stays empty",
+                     trial ? "trial" : "normal");
+            CHECK(IsRectEmpty(&a.buttons[2]), msg);
+
+            snprintf(msg, ARRAYSIZE(msg), "%s: the two-button footer keeps its row",
+                     trial ? "trial" : "normal");
+            CHECK(a.buttons[1].top == a.window.bottom - 52 &&
+                  a.buttons[1].bottom == a.buttons[1].top + 28 &&
+                  a.copyright.top >= a.buttons[0].bottom + 4, msg);
+
+            bool inside = true;
+            const RECT *rects[] = {&a.icon, &a.name, &a.version, &a.trial,
+                                   &a.footer_separator, &a.copyright,
+                                   &a.buttons[0], &a.buttons[1]};
+            for (int i = 0; i < (int)ARRAYSIZE(rects); i++)
+            {
+                if (rects[i]->left < 0 || rects[i]->right > a.window.right ||
+                    rects[i]->top < 0 || rects[i]->bottom > a.window.bottom)
+                    inside = false;
+            }
+            snprintf(msg, ARRAYSIZE(msg), "%s: every two-button rect stays inside the client",
+                     trial ? "trial" : "normal");
+            CHECK(inside, msg);
+        }
+    }
+
+    /* The store gate lives in AboutWindowInfo and the pure layout seam only
+       sees button_count, so this unit test (which creates no GDI windows) pins
+       the public contract compile/behaviour instead: the field exists, the
+       action enum is unchanged, and hiding the store button leaves every
+       non-store rect alone. */
+    TEST("About store gating compiles against the public contract");
+    {
+        AboutWindowInfo info;
+        int widths[3] = {119, 108, 87};
+
+        ZeroMemory(&info, sizeof(info));
+        info.trial_line = L"trial";
+        info.show_store = true;
+        CHECK(info.show_store, "AboutWindowInfo exposes the show_store gate after trial_line");
+        info.show_store = false;
+        CHECK(!info.show_store && info.trial_line != NULL,
+              "clearing show_store leaves the strings untouched");
+        int open_store_value = (int)ABOUT_ACTION_OPEN_STORE;
+        int none_value = (int)ABOUT_ACTION_NONE;
+        CHECK(open_store_value == 3 && none_value == 0,
+              "the About action values are unchanged by the store gate");
+
+        AboutLayout two = ui_make_about_layout(96, false, widths, 2);
+        AboutLayout three = ui_make_about_layout(96, false, widths, 3);
+        CHECK(two.window.right == three.window.right &&
+              two.window.bottom == three.window.bottom &&
+              two.footer_separator.top == three.footer_separator.top &&
+              two.copyright.top == three.copyright.top &&
+              two.buttons[0].top == three.buttons[0].top,
+              "the hidden store button does not change the non-store layout");
     }
 
     TEST("Stats layout uses the 96 DPI spec values");

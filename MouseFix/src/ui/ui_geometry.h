@@ -60,15 +60,23 @@ static inline InputBoxLayout ui_make_input_box_layout(UINT dpi)
    reference. window.right/window.bottom are the client width/height; the
    window module derives the outer size with AdjustWindowRectEx.
 
-   buttons[] is filled left-to-right in array order: buttons[0] is the
-   leftmost and buttons[button_count-1] the rightmost. The spec lists the
-   three buttons right-to-left as store, issues, copy, i.e. buttons[2] is
-   store (rightmost), buttons[1] is issues and buttons[0] is copy.
+   The client is 460x188 (full/unknown license) or 460x214 (trial/expired,
+   which adds the trial line). The footer separator stays at H-84, i.e. 104px
+   and 130px at 96 DPI in this compact client (124px/150px in the 208/234
+   client the window used before): compacting removes the 20px of dead space
+   that used to sit between the top block and the footer, while the top block
+   (icon/name/version/trial) keeps its y and the footer rows keep their
+   offsets from the bottom edge: the button row is H-52..H-24 and the
+   copyright owns the H-20..H-5 row below it. No button width can ever
+   overlap the copyright, which starts 4px below the button row.
 
-   The copyright owns the bottom row below the button row (buttons end at
-   H-24, copyright starts at H-20), so no button width can ever overlap it.
-   The footer separator keeps the pre-footer-growth position H-84, which is
-   the same 124/150px it had when the client was 188/214px tall.
+   buttons[] is filled left-to-right in array order: buttons[0] is the
+   leftmost and buttons[button_count-1] the rightmost. With the store button
+   visible (show_store, trial/expired only) button_count is 3 and the buttons
+   right-to-left are store, issues, copy, i.e. buttons[2] is store, buttons[1]
+   is issues and buttons[0] is copy. Without it button_count is 2:
+   buttons[0] (copy) and buttons[1] (issues) are placed right-aligned and
+   buttons[2] stays empty, so the issues button is the rightmost one.
    button_widths[i] is the already-measured pixel width of buttons[i] (text
    width + 28, min 75, measured at the current DPI), so it is not scaled here.
    A NULL button_widths or a non-positive button_count leaves every button
@@ -79,7 +87,7 @@ typedef struct
     RECT window;            /* client size; right/bottom are width/height */
     RECT icon, name, version, trial;
     RECT footer_separator, copyright;
-    RECT buttons[3];        /* left-to-right order: copy, issues, store */
+    RECT buttons[3];        /* left-to-right: copy, issues, store (store empty when hidden) */
 } AboutLayout;
 
 static inline AboutLayout ui_make_about_layout(UINT dpi, bool trial, const int *button_widths, int button_count)
@@ -97,7 +105,7 @@ static inline AboutLayout ui_make_about_layout(UINT dpi, bool trial, const int *
     scale = (int)dpi;
 
     width = MulDiv(460, scale, 96);
-    height = MulDiv(trial ? 234 : 208, scale, 96);
+    height = MulDiv(trial ? 214 : 188, scale, 96);
     margin = MulDiv(24, scale, 96);
     gap = MulDiv(8, scale, 96);
     button_top = height - MulDiv(52, scale, 96);
