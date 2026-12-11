@@ -2,29 +2,31 @@
 
 MouseFix ships through the Microsoft Store. This file records what changed in the source.
 
-## 1.0.15 — 2026-12-10
+## 1.0.15 — 2026-12-11
 
-- The tray menu's About entry now opens a compact native About window instead of a submenu. The window shows the version and channel (Microsoft Store or portable) plus the copyright, and offers Copy diagnostics and Report an issue, plus Open Store while the license is trial or expired.
-- The tray menu's cumulative blocked count is now a clickable entry that opens a statistics window: session and cumulative totals, a breakdown per block type (double-click bounce, drag / long-press guard, wheel jitter) with percentages, and a by-button breakdown. "Reset this session" clears the session counters, keeps the cumulative total and refreshes the open window; an empty session has its own layout.
-- Smart Drag releases that are caught are now counted as drag blocks (until now only bounce and wheel blocks were counted).
-- Copyright now reads CodingTech, and the executable's Company metadata is CodingTech.
+- The tray menu's About entry now opens a compact native About window instead of a submenu. The window shows the version and channel (Microsoft Store or portable) plus the copyright, and offers Copy diagnostics and Email feedback, with Buy in store while the license is trial or expired.
+- The tray menu's cumulative blocked count is now a clickable entry that opens the Blocking statistics window: Blocked this session and Cumulative blocked, a breakdown per block type (Accidental double-click, Drag/long-press protection, Wheel reversal) with percentages, and a buttons-and-wheel breakdown. Reset session stats clears only this session and keeps the cumulative total; an empty session has its own layout.
+- Smart Drag releases that are caught are now counted as drag blocks. Since 1.0.15 the cumulative blocked count includes drag/long-press protection, so it can grow faster after an upgrade; until now only accidental double-clicks and wheel reversals were counted.
+- Wording pass in both languages: menu commands and buttons use sentence case, milliseconds are written with a space (50 ms / 50 毫秒), and the statistics copy uses Cumulative blocked, Blocked this session and Reset session stats.
+- The interface is English and Simplified Chinese and follows the Windows display language; other display languages, including Traditional Chinese, fall back to English.
+- Copyright now reads CodingTech. The executable's Company metadata was already CodingTech and is unchanged.
 - The About window's footer divider, buttons and copyright now share one footer block, removing 20px of empty space.
-- Report an issue now opens a mail compose page addressed to matreshka999@icloud.com instead of the GitHub Issues page.
+- Email feedback now opens a mail compose page addressed to matreshka999@icloud.com instead of the GitHub Issues page.
 - Both statistics breakdown headings are scoped with "This session", so session counts cannot be read as totals.
-- The cumulative blocked count now includes drag/long-press protection, so after upgrading it can grow faster than before.
-- About and Stats are tool windows, so they no longer appear in the taskbar or Alt+Tab, and resetting the statistics from the tray refreshes an open stats window.
+- About and Blocking statistics are tool windows, so they no longer appear in the taskbar or Alt+Tab, and resetting from the tray refreshes an open statistics window.
 
 中文
 
-- 托盘菜单的「关于」改为打开一个紧凑的原生关于窗口，不再展开二级菜单。窗口显示版本、渠道（Microsoft Store 版 / 便携版）与版权，并提供复制诊断信息、反馈问题，以及仅在试用中或试用过期时出现的打开商店。
-- 托盘菜单的累计拦截数改为可点击项，点击打开统计窗口：本次运行与累计总数、按拦截类型（误双击 / 拖拽/长按保护 / 滚轮倒跳）的占比、按按键来源的分布。「重置本次统计」只清本次计数、保留累计，并刷新已打开的窗口；本次无数据时使用单独的空态布局。
-- 被 Smart Drag 接住的松开现在按拖拽类型计入统计（此前只统计误双击与滚轮倒跳）。
-- 版权信息改为 CodingTech，可执行文件的公司元数据为 CodingTech。
+- 托盘菜单的「关于」改为打开一个紧凑的原生关于窗口，不再展开二级菜单。窗口显示版本、渠道（Microsoft Store 版 / 便携版）与版权，并提供「复制诊断信息」与「邮件反馈」；试用中或试用过期时还会出现「前往购买」。
+- 托盘菜单的累计拦截数改为可点击项，点击打开「拦截统计」窗口：本次运行被拦截的事件与累计拦截、按拦截类型（误双击 / 拖拽/长按保护 / 滚轮反向）的占比、以及按键与滚轮的分布。「重置本次统计」只清本次、保留累计；本次无数据时使用单独的空态布局。
+- 被 Smart Drag 接住的松开现在计入拖拽类型。从 1.0.15 起，累计拦截也包含拖拽/长按保护，升级后累计数字可能比之前涨得更快；此前只统计误双击与滚轮反向。
+- 中英文案统一收口：菜单命令与按钮改为 sentence case，毫秒前加空格（50 ms / 50 毫秒），统计文案统一为累计拦截、本次运行被拦截的事件、重置本次统计。
+- 界面为 English 与简体中文，跟随 Windows 显示语言；其他显示语言（包括繁体中文）回退到 English。
+- 版权信息改为 CodingTech。可执行文件的公司元数据本来就是 CodingTech，保持不变。
 - 关于窗口的页脚分隔线、按钮与版权收进同一块页脚区域，去掉多余的 20px 空白。
-- 「反馈问题」改为打开邮件写信页，收件人为 matreshka999@icloud.com，不再跳转 GitHub Issues。
+- 「邮件反馈」改为打开邮件写信页，收件人为 matreshka999@icloud.com，不再跳转 GitHub Issues。
 - 统计窗口两个分类标题都加上「本次运行」限定，避免本次数字被读成累计。
-- 累计拦截从 1.0.15 起包含拖拽/长按保护，升级后累计数字可能比之前涨得更快。
-- 关于与统计窗口改为工具窗口，不再出现在任务栏和 Alt+Tab 中；从托盘清零统计会刷新已经打开的统计窗口。
+- 关于与统计窗口改为工具窗口，不再出现在任务栏和 Alt+Tab 中；从托盘重置统计会刷新已经打开的统计窗口。
 
 ## 1.0.14 — 2026-12-10
 

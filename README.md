@@ -37,7 +37,7 @@ There's nothing to set up after install. It sits in the system tray and stays ou
 
 Everyday clicks feel instant.
 
-Drag protection is the one exception. When you release a drag, it can take 150–165 ms to register, and that delay is how MouseFix tells a drag from a bounce. It's on for the left button by default.
+Drag/long-press protection is the one exception. When a press is held for more than 200 ms, or when you release a drag, it can take 150–165 ms to register, and that delay is how MouseFix tells a drag or a long press from a bounce. It's on for the left button by default.
 
 ## Install
 
@@ -77,9 +77,9 @@ There's also a legacy build: v1.0.4 on the [Releases](https://github.com/matresh
 | Office | 60 ms | 35 ms |
 | Strict | 40 ms | 20 ms |
 
-Every mouse ages differently, so left, right, middle, X1, X2, and the wheel each get their own threshold, adjustable from 1 to 200 ms.
+Every mouse ages differently, so left, right, middle, X1, X2, and the wheel each get their own threshold, adjustable from 1–200 ms.
 
-Since 1.0.9, Smart Drag protection can be switched on or off per button. By default it's on for the left button only. If a gesture tool starts a program when a button is released, turn Smart Drag off for that button; the delayed release can keep the launched window from taking the foreground.
+Since 1.0.9, drag/long-press protection (Smart Drag) can be switched on or off per button. By default it's on for the left button only. If a gesture tool starts a program when a button is released, turn drag/long-press protection off for that button; the delayed release can keep the launched window from taking the foreground.
 
 When the foreground app runs as administrator, MouseFix lets the drag release through. Windows does not allow a normal-integrity process to inject input into a higher-integrity window, and holding that release would leave the button stuck. Click and wheel filtering still work.
 
@@ -93,7 +93,7 @@ Start with one of the three presets. If the double-clicks stop, you're done. Rai
 
 **What happens when the trial ends?** Filtering pauses, and the tray menu and tooltip say so. Buy the full version in the Microsoft Store, then restart MouseFix to resume filtering.
 
-**One button still misbehaves, or I want to test without MouseFix.** Open the tray menu and choose "Disable All" to stop filtering, or turn drag protection off per button in the same menu. Both are remembered.
+**One button still misbehaves, or I want to test without MouseFix.** Open the tray menu and choose "Disable all" to stop filtering, or turn drag/long-press protection off per button in the same menu. Both are remembered.
 
 **The double-clicks came back.** Security software can block the low-level mouse hook. Check whether MouseFix was quarantined or silently blocked, allow it, and start it again; MouseFix does not fight for the hook.
 
@@ -109,11 +109,15 @@ If MouseFix got you a few more years out of your mouse, a copy from the Store is
 
 The source stays open regardless, and you're welcome to build it yourself.
 
+## Languages
+
+The interface is English and Simplified Chinese, following the Windows display language. Any other display language — including Traditional Chinese — falls back to English.
+
 ## Privacy
 
-MouseFix collects no telemetry and stores no mouse events. Settings and the cumulative blocked count stay on your PC. Since 1.0.15 the cumulative count also includes drag / long-press protection, so it can grow faster after an upgrade than it did before.
+MouseFix collects no telemetry and stores no mouse events. Settings, the statistics and the cumulative blocked count stay on your PC. The tray menu opens the statistics window, which shows Blocked this session and Cumulative blocked; **Reset session stats** clears only this session and keeps the cumulative total. Since 1.0.15 the cumulative count also includes drag/long-press protection, so it can grow faster after an upgrade than it did before.
 
-The app reads the Windows Store license once when it starts; there are no runtime re-checks. Buying in the Store does not take effect while MouseFix is running, so restart it to resume filtering. That system API may use the network, but it does not carry mouse data. A browser or mail app opens only when you choose a Store or email link.
+The app reads the Windows Store license once when it starts; there are no runtime re-checks. Buying in the Store does not take effect while MouseFix is running, so restart it to resume filtering. That system API may use the network, but it does not carry mouse data. A browser or mail app opens only when you choose a Store or email link. In the About window, **Buy in store** appears only while the license is trial or expired.
 
 Release builds contain no logging code.
 
@@ -121,4 +125,6 @@ Release builds contain no logging code.
 
 MIT License. Originally by [marvinlehmann](https://github.com/marvinlehmann); now maintained by Hank Li ([matreshka15](https://github.com/matreshka15)).
 
-If something misbehaves, email [matreshka999@icloud.com](mailto:matreshka999@icloud.com). The About window's **Report an issue** button opens a mail compose page addressed to the same inbox. Include the mouse model, Windows version and threshold you used so it's reproducible.
+If something misbehaves, email [matreshka999@icloud.com](mailto:matreshka999@icloud.com). The About window's **Email feedback** button opens a mail compose page addressed to the same inbox. Include the mouse model, Windows version and threshold you used so it's reproducible.
+
+The [GitHub repository](https://github.com/matreshka15/MouseFix) and [Releases](https://github.com/matreshka15/MouseFix/releases) stay up for source and older builds.
