@@ -1086,7 +1086,9 @@ int main(void)
         loc_set_language(-1);
     }
 
-    /* The About button row asks loc_button_name() for its labels. -1 and
+    /* loc_button_name() labels the per-button threshold prompt in main.c and
+       the diagnostics button list in ui_format.c; the About buttons get their
+       labels from loc_str(LOC_ABOUT_*), not from here. -1 and
        MOUSE_BUTTON_COUNT are the two out-of-range ends; both fall back to
        Left, and a normal index still maps to its own label. */
     TEST("loc_button_name falls back to Left for out-of-range indexes");
