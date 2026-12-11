@@ -23,26 +23,27 @@
 
 .NOTES
     1.0.15 Task 9 locked the counts after the 1.0.15 test additions; the
-    final-review fix wave re-locked them after adding the About own-row and
-    de-DE formatting checks. The defaults are a full-account baseline, never a
-    snapshot of the currently running (possibly restricted) account.
+    final-review fix wave re-locked them, and the 1.0.15 UI-polish round
+    re-locked them again after the email-URL, two/three-button About layout
+    and session-label checks. The defaults are a full-account baseline, never
+    a snapshot of the currently running (possibly restricted) account.
 #>
 param(
-    [int]$ExpectedTests = 127,
-    [int]$ExpectedChecks = 835,
+    [int]$ExpectedTests = 130,
+    [int]$ExpectedChecks = 863,
     [int]$ExpectedSkips = 6
 )
 
 $ErrorActionPreference = "Stop"
 
-# --- count derivation (re-locked by the 1.0.15 final-review fix wave) ----------
-# $ExpectedTests = 127 TEST() groups.
-# $ExpectedChecks = 811 restricted-account checks + 24 registry-fixture checks.
+# --- count derivation (re-locked by the 1.0.15 UI-polish round) -----------------
+# $ExpectedTests = 130 TEST() groups.
+# $ExpectedChecks = 839 restricted-account checks + 24 registry-fixture checks.
 #   The 5 registry TEST() groups contribute 18 fixture-body CHECKs in total,
 #   and the 6 skipped SKIP: lines each add one REGISTRY_FIXTURE_OK CHECK, so
 #   the fixtures cost 18 + 6 = 24 checks that cannot run when the sandbox
-#   denies HKCU writes. The restricted form is therefore 835 - 24 = 811 checks
-#   with exactly 6 SKIP: lines; a full-account run is 835 checks, skips = 0.
+#   denies HKCU writes. The restricted form is therefore 863 - 24 = 839 checks
+#   with exactly 6 SKIP: lines; a full-account run is 863 checks, skips = 0.
 $RegistryFixtureChecks = 24
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -157,7 +158,7 @@ if ($skips -eq 0) {
 }
 elseif ($skips -eq $ExpectedSkips) {
     # A negative-gate value at or below the fixture cost cannot describe the
-    # restricted form (801 = ExpectedChecks - 24): report the requested value
+    # restricted form (839 = ExpectedChecks - 24): report the requested value
     # as-is instead of a meaningless negative expectation.
     if ($ExpectedChecks -le $RegistryFixtureChecks) {
         $failureReasons.Add("restricted-account checks=$checks, expected $ExpectedChecks (skips=${skips}: restricted form not applicable)") | Out-Null

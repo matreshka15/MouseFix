@@ -121,4 +121,4 @@ Release builds contain no logging code.
 
 MIT License. Originally by [marvinlehmann](https://github.com/marvinlehmann); now maintained by Hank Li ([matreshka15](https://github.com/matreshka15)).
 
-If something misbehaves, open an [issue](https://github.com/matreshka15/MouseFix/issues). The mouse model, Windows version and threshold you used make it reproducible.
+If something misbehaves, email [matreshka999@icloud.com](mailto:matreshka999@icloud.com). The About window's **Report an issue** button opens a mail compose page addressed to the same inbox. Include the mouse model, Windows version and threshold you used so it's reproducible.

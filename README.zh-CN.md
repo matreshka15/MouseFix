@@ -119,4 +119,4 @@ Release 版本不包含日志代码。
 
 MIT License。原作者是 [marvinlehmann](https://github.com/marvinlehmann)，现在由 Hank Li（[matreshka15](https://github.com/matreshka15)）维护。
 
-遇到问题，到 [Issues](https://github.com/matreshka15/MouseFix/issues) 说一声。附上鼠标型号、Windows 版本和当时用的阈值。
+遇到问题，发邮件到 [matreshka999@icloud.com](mailto:matreshka999@icloud.com)。关于窗口的「反馈问题」按钮会打开邮件写信页，收件人就是这个地址。附上鼠标型号、Windows 版本和当时用的阈值，方便复现。
