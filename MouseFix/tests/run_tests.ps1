@@ -23,27 +23,32 @@
 
 .NOTES
     1.0.15 Task 9 locked the counts after the 1.0.15 test additions; the
-    final-review fix wave re-locked them, and the 1.0.15 UI-polish round
+    final-review fix wave re-locked them, the 1.0.15 UI-polish round
     re-locked them again after the email-URL, two/three-button About layout
-    and session-label checks. The defaults are a full-account baseline, never
-    a snapshot of the currently running (possibly restricted) account.
+    and session-label checks, and the 1.0.15 copy/i18n pass re-locked them
+    once more after the copy-spec table, the all-LocId invariant test and the
+    zero/negative-day trial test. The defaults are a full-account baseline,
+    never a snapshot of the currently running (possibly restricted) account.
 #>
 param(
-    [int]$ExpectedTests = 130,
-    [int]$ExpectedChecks = 863,
+    [int]$ExpectedTests = 133,
+    [int]$ExpectedChecks = 1234,
     [int]$ExpectedSkips = 6
 )
 
 $ErrorActionPreference = "Stop"
 
-# --- count derivation (re-locked by the 1.0.15 UI-polish round) -----------------
-# $ExpectedTests = 130 TEST() groups.
-# $ExpectedChecks = 839 restricted-account checks + 24 registry-fixture checks.
+# --- count derivation (re-locked by the 1.0.15 copy/i18n pass) ------------------
+# $ExpectedTests = 133 TEST() groups: the UI-polish baseline of 130 plus the
+#   copy-spec table, the all-LocId invariant test and the zero/negative-day
+#   trial test added by the copy/i18n pass.
+# $ExpectedChecks = 1210 restricted-account checks + 24 registry-fixture checks.
 #   The 5 registry TEST() groups contribute 18 fixture-body CHECKs in total,
 #   and the 6 skipped SKIP: lines each add one REGISTRY_FIXTURE_OK CHECK, so
 #   the fixtures cost 18 + 6 = 24 checks that cannot run when the sandbox
-#   denies HKCU writes. The restricted form is therefore 863 - 24 = 839 checks
-#   with exactly 6 SKIP: lines; a full-account run is 863 checks, skips = 0.
+#   denies HKCU writes. The restricted form is therefore 1234 - 24 = 1210
+#   checks with exactly 6 SKIP: lines; a full-account run is 1234 checks,
+#   skips = 0.
 $RegistryFixtureChecks = 24
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

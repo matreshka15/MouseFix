@@ -192,6 +192,104 @@ static ShellJob make_shell_job(ShellJobKind kind)
         }                                                                 \
     } while (0)
 
+/* Copy the ordered conversion-specifier signature out of a printf-style
+   format string. The localization test compares the arguments an English UI
+   string consumes with the ones its Chinese counterpart consumes without
+   comparing the prose, so "%s (%d–%d ms)" and "输入%s的阈值（%d–%d 毫秒）："
+   both become "s|d|d|". Flags, width/precision and length modifiers are folded
+   into the token, so a future edit cannot hide a mismatch behind a different
+   spelling of the same argument. */
+static void append_signature_token(wchar_t *out, size_t cap, size_t *used, const wchar_t *token)
+{
+    size_t i;
+    for (i = 0; token[i] != L'\0'; i++)
+    {
+        if (*used + 1 >= cap)
+        {
+            out[*used] = L'\0';
+            return;
+        }
+        out[*used] = token[i];
+        *used += 1;
+    }
+    if (*used + 1 >= cap)
+    {
+        out[*used] = L'\0';
+        return;
+    }
+    out[*used] = L'|';
+    *used += 1;
+    out[*used] = L'\0';
+}
+
+static void format_specifier_signature(const wchar_t *format, wchar_t *out, size_t cap)
+{
+    size_t used = 0;
+    const wchar_t *p;
+
+    if (!out || cap == 0)
+        return;
+    out[0] = L'\0';
+
+    for (p = format; *p != L'\0'; p++)
+    {
+        wchar_t length[4] = L"";
+        wchar_t token[8];
+        size_t n = 0;
+        size_t i;
+
+        if (*p != L'%')
+            continue;
+        p++;
+        if (*p == L'%')
+            continue; /* a literal percent consumes no vararg */
+        while (*p == L'-' || *p == L'+' || *p == L' ' || *p == L'#' || *p == L'0' ||
+               (*p >= L'0' && *p <= L'9') || *p == L'.' || *p == L'*')
+            p++;
+
+        if (p[0] == L'h' && p[1] == L'h')
+        {
+            length[0] = L'h';
+            length[1] = L'h';
+            p += 2;
+        }
+        else if (p[0] == L'l' && p[1] == L'l')
+        {
+            length[0] = L'l';
+            length[1] = L'l';
+            p += 2;
+        }
+        else if (p[0] == L'I' && p[1] == L'3' && p[2] == L'2')
+        {
+            length[0] = L'I';
+            length[1] = L'3';
+            length[2] = L'2';
+            p += 3;
+        }
+        else if (p[0] == L'I' && p[1] == L'6' && p[2] == L'4')
+        {
+            length[0] = L'I';
+            length[1] = L'6';
+            length[2] = L'4';
+            p += 3;
+        }
+        else if (p[0] == L'h' || p[0] == L'l' || p[0] == L'I' || p[0] == L'z' ||
+                 p[0] == L't' || p[0] == L'j' || p[0] == L'L' || p[0] == L'q')
+        {
+            length[0] = p[0];
+            p += 1;
+        }
+
+        if (*p == L'\0')
+            break;
+        for (i = 0; length[i] != L'\0' && n < ARRAYSIZE(token) - 2; i++)
+            token[n++] = length[i];
+        token[n++] = *p;
+        token[n] = L'\0';
+        append_signature_token(out, cap, &used, token);
+    }
+}
+
 int main(void)
 {
     printf("================================================\n");
@@ -747,10 +845,10 @@ int main(void)
         loc_set_language(-1);
     }
 
-    /* Spec §10: every new About/statistics string exists in both languages with
-       the agreed verbatim copy. Comparing the whole string, not just
-       non-emptiness, pins punctuation (U+2026 ellipsis, the " · " separator)
-       and the exact wording against future drift. */
+    /* Copy spec §3.2/§3.3: every About/statistics string exists in both
+       languages with the agreed verbatim copy. Comparing the whole string, not
+       just non-emptiness, pins punctuation (U+2026 ellipsis, the " · "
+       separator) and the exact wording against future drift. */
     TEST("About and statistics strings match the spec in both languages");
     {
         static const struct
@@ -766,32 +864,34 @@ int main(void)
             {LOC_ABOUT_CHANNEL_STORE, "LOC_ABOUT_CHANNEL_STORE", L"Microsoft Store", L"Microsoft Store 版"},
             {LOC_ABOUT_CHANNEL_PORTABLE, "LOC_ABOUT_CHANNEL_PORTABLE", L"Portable", L"便携版"},
             {LOC_ABOUT_COPY_DIAG, "LOC_ABOUT_COPY_DIAG", L"Copy diagnostics", L"复制诊断信息"},
-            {LOC_ABOUT_OPEN_STORE, "LOC_ABOUT_OPEN_STORE", L"Open Store", L"打开商店"},
+            {LOC_ABOUT_OPEN_STORE, "LOC_ABOUT_OPEN_STORE", L"Buy in store", L"前往购买"},
             {LOC_ABOUT_COPY_DONE, "LOC_ABOUT_COPY_DONE", L"Diagnostics copied to clipboard",
              L"诊断信息已复制到剪贴板"},
             {LOC_ABOUT_COPY_FAILED, "LOC_ABOUT_COPY_FAILED", L"Copy failed. Try again.", L"复制失败，请重试"},
-            {LOC_STATS_MENU_FMT, "LOC_STATS_MENU_FMT", L"Total blocked: %s…", L"累计拦截 %s 次…"},
-            {LOC_STATS_TITLE, "LOC_STATS_TITLE", L"What MouseFix blocked", L"拦截统计"},
-            {LOC_STATS_SESSION_LABEL, "LOC_STATS_SESSION_LABEL", L"Mis-clicks blocked this session",
-             L"本次运行拦截的误操作"},
-            {LOC_STATS_CUMULATIVE_FMT, "LOC_STATS_CUMULATIVE_FMT", L"%s in total", L"累计 %s 次"},
+            {LOC_STATS_MENU_FMT, "LOC_STATS_MENU_FMT", L"Cumulative blocked: %s…",
+             L"累计拦截 %s 次…"},
+            {LOC_STATS_TITLE, "LOC_STATS_TITLE", L"Blocking statistics", L"拦截统计"},
+            {LOC_STATS_SESSION_LABEL, "LOC_STATS_SESSION_LABEL", L"Blocked this session",
+             L"本次运行被拦截的事件"},
+            {LOC_STATS_CUMULATIVE_FMT, "LOC_STATS_CUMULATIVE_FMT", L"Cumulative blocked: %s",
+             L"累计拦截 %s 次"},
             {LOC_STATS_WHY, "LOC_STATS_WHY", L"This session · why blocked",
-             L"本次运行 · 为什么被拦下"},
-            {LOC_STATS_TYPE_BOUNCE, "LOC_STATS_TYPE_BOUNCE", L"Double-click bounce", L"误双击"},
+             L"本次运行 · 拦截原因"},
+            {LOC_STATS_TYPE_BOUNCE, "LOC_STATS_TYPE_BOUNCE", L"Accidental double-click", L"误双击"},
             {LOC_STATS_TYPE_BOUNCE_DESC, "LOC_STATS_TYPE_BOUNCE_DESC", L"One click reported as two",
              L"一次点击被识别成两次"},
-            {LOC_STATS_TYPE_DRAG, "LOC_STATS_TYPE_DRAG", L"Drag / long-press guard",
+            {LOC_STATS_TYPE_DRAG, "LOC_STATS_TYPE_DRAG", L"Drag/long-press protection",
              L"拖拽/长按保护"},
             {LOC_STATS_TYPE_DRAG_DESC, "LOC_STATS_TYPE_DRAG_DESC",
-             L"Held >200ms or dragged: protected and replayed",
-             L"按住超过 200ms 或拖动，松手会被保护并回放"},
-            {LOC_STATS_TYPE_WHEEL, "LOC_STATS_TYPE_WHEEL", L"Wheel jitter", L"滚轮倒跳"},
+             L"A held press or drag delays the release",
+             L"长按或拖动会延迟松手"},
+            {LOC_STATS_TYPE_WHEEL, "LOC_STATS_TYPE_WHEEL", L"Wheel reversal", L"滚轮反向"},
             {LOC_STATS_TYPE_WHEEL_DESC, "LOC_STATS_TYPE_WHEEL_DESC",
-             L"A reversed wheel step was corrected", L"滚轮回跳一格，被自动修正"},
-            {LOC_STATS_KEYS, "LOC_STATS_KEYS", L"This session · by button",
-             L"本次运行 · 按键来源"},
-            {LOC_STATS_RESET, "LOC_STATS_RESET", L"Reset this session", L"重置本次统计"},
-            {LOC_STATS_RESET_NOTE, "LOC_STATS_RESET_NOTE", L"Totals are kept", L"累计数字不受影响"},
+             L"A reversed wheel step was corrected", L"滚轮反向一格，已被自动修正"},
+            {LOC_STATS_KEYS, "LOC_STATS_KEYS", L"This session · buttons and wheel",
+             L"本次运行 · 按键与滚轮"},
+            {LOC_STATS_RESET, "LOC_STATS_RESET", L"Reset session stats", L"重置本次统计"},
+            {LOC_STATS_RESET_NOTE, "LOC_STATS_RESET_NOTE", L"Cumulative total is kept", L"累计数字不受影响"},
             {LOC_STATS_EMPTY, "LOC_STATS_EMPTY", L"No data yet", L"暂无数据"},
             {LOC_TRIAL_DAY_LEFT_ONE, "LOC_TRIAL_DAY_LEFT_ONE", L"Trial: 1 day left · Buy full version",
              L"试用还剩 1 天 · 购买完整版"},
@@ -808,6 +908,162 @@ int main(void)
                 CHECK(wcscmp(loc_str(expected[i].id), want) == 0, msg);
             }
         }
+        loc_set_language(-1);
+    }
+
+    /* Copy spec §3: every string touched by the copy pass, both languages,
+       verbatim. This table is the checklist for the pass (units and spacing,
+       sentence-case commands, stats vocabulary, trial/error copy). */
+    TEST("Copy spec §3 strings match verbatim in both languages");
+    {
+        static const struct
+        {
+            LocId id;
+            const char *name;
+            const wchar_t *en;
+            const wchar_t *zh;
+        } expected[] = {
+            /* §3.1 units, presets, thresholds */
+            {LOC_LEFT_FMT, "LOC_LEFT_FMT", L"Left (%d ms)", L"左键（%d 毫秒）"},
+            {LOC_RIGHT_FMT, "LOC_RIGHT_FMT", L"Right (%d ms)", L"右键（%d 毫秒）"},
+            {LOC_MIDDLE_FMT, "LOC_MIDDLE_FMT", L"Middle (%d ms)", L"中键（%d 毫秒）"},
+            {LOC_X1_FMT, "LOC_X1_FMT", L"Side 1 (%d ms)", L"侧键 1（%d 毫秒）"},
+            {LOC_X2_FMT, "LOC_X2_FMT", L"Side 2 (%d ms)", L"侧键 2（%d 毫秒）"},
+            {LOC_WHEEL_FMT, "LOC_WHEEL_FMT", L"Wheel (%d ms)", L"滚轮（%d 毫秒）"},
+            {LOC_PRESET_DEFAULT, "LOC_PRESET_DEFAULT", L"Default (50 ms)", L"默认（50 毫秒）"},
+            {LOC_PRESET_OFFICE, "LOC_PRESET_OFFICE", L"Office mode (60 ms)", L"办公模式（60 毫秒）"},
+            {LOC_PRESET_STRICT, "LOC_PRESET_STRICT", L"Strict mode (40 ms)", L"严格模式（40 毫秒）"},
+            {LOC_ENTER_THRESHOLD_FMT, "LOC_ENTER_THRESHOLD_FMT",
+             L"Enter threshold for %s (%d–%d ms):", L"输入%s的阈值（%d–%d 毫秒）："},
+            {LOC_INVALID_THRESHOLD, "LOC_INVALID_THRESHOLD",
+             L"Threshold must be between %d and %d ms.", L"阈值需要在 %d 到 %d 毫秒之间。"},
+            {LOC_THRESHOLD_VALUE_FMT, "LOC_THRESHOLD_VALUE_FMT", L"%d ms", L"%d 毫秒"},
+            /* §3.2 sentence-case commands */
+            {LOC_DISABLE_ALL, "LOC_DISABLE_ALL", L"Disable all", L"全部停用"},
+            {LOC_ENABLE_ALL, "LOC_ENABLE_ALL", L"Enable all", L"全部启用"},
+            {LOC_SMART_DRAG, "LOC_SMART_DRAG", L"Smart Drag protection", L"拖拽/长按保护"},
+            {LOC_RESET_STATS, "LOC_RESET_STATS", L"Reset session stats", L"重置本次统计"},
+            {LOC_SET_THRESHOLD, "LOC_SET_THRESHOLD", L"Set threshold", L"设置阈值"},
+            {LOC_ABOUT_OPEN_STORE, "LOC_ABOUT_OPEN_STORE", L"Buy in store", L"前往购买"},
+            {LOC_ABOUT_COPY_DIAG, "LOC_ABOUT_COPY_DIAG", L"Copy diagnostics", L"复制诊断信息"},
+            {LOC_ABOUT_EMAIL_FEEDBACK, "LOC_ABOUT_EMAIL_FEEDBACK", L"Email feedback", L"邮件反馈"},
+            /* §3.3 statistics */
+            {LOC_STATS_MENU_FMT, "LOC_STATS_MENU_FMT", L"Cumulative blocked: %s…",
+             L"累计拦截 %s 次…"},
+            {LOC_STATS_TITLE, "LOC_STATS_TITLE", L"Blocking statistics", L"拦截统计"},
+            {LOC_STATS_SESSION_LABEL, "LOC_STATS_SESSION_LABEL", L"Blocked this session",
+             L"本次运行被拦截的事件"},
+            {LOC_STATS_CUMULATIVE_FMT, "LOC_STATS_CUMULATIVE_FMT", L"Cumulative blocked: %s",
+             L"累计拦截 %s 次"},
+            {LOC_STATS_WHY, "LOC_STATS_WHY", L"This session · why blocked",
+             L"本次运行 · 拦截原因"},
+            {LOC_STATS_TYPE_BOUNCE, "LOC_STATS_TYPE_BOUNCE", L"Accidental double-click", L"误双击"},
+            {LOC_STATS_TYPE_BOUNCE_DESC, "LOC_STATS_TYPE_BOUNCE_DESC", L"One click reported as two",
+             L"一次点击被识别成两次"},
+            {LOC_STATS_TYPE_DRAG, "LOC_STATS_TYPE_DRAG", L"Drag/long-press protection",
+             L"拖拽/长按保护"},
+            {LOC_STATS_TYPE_DRAG_DESC, "LOC_STATS_TYPE_DRAG_DESC",
+             L"A held press or drag delays the release", L"长按或拖动会延迟松手"},
+            {LOC_STATS_TYPE_WHEEL, "LOC_STATS_TYPE_WHEEL", L"Wheel reversal", L"滚轮反向"},
+            {LOC_STATS_TYPE_WHEEL_DESC, "LOC_STATS_TYPE_WHEEL_DESC",
+             L"A reversed wheel step was corrected", L"滚轮反向一格，已被自动修正"},
+            {LOC_STATS_KEYS, "LOC_STATS_KEYS", L"This session · buttons and wheel",
+             L"本次运行 · 按键与滚轮"},
+            {LOC_STATS_RESET, "LOC_STATS_RESET", L"Reset session stats", L"重置本次统计"},
+            {LOC_STATS_RESET_NOTE, "LOC_STATS_RESET_NOTE", L"Cumulative total is kept",
+             L"累计数字不受影响"},
+            {LOC_STATS_EMPTY, "LOC_STATS_EMPTY", L"No data yet", L"暂无数据"},
+            /* §3.4 trial, tooltip, errors and old copy */
+            {LOC_TRIAL_ENDS_TODAY, "LOC_TRIAL_ENDS_TODAY",
+             L"Trial ends today · Buy full version", L"试用今天结束 · 购买完整版"},
+            {LOC_TRIAL_DAYS_LEFT, "LOC_TRIAL_DAYS_LEFT",
+             L"Trial: %d days left · Buy full version", L"试用还剩 %d 天 · 购买完整版"},
+            {LOC_TRIAL_DAY_LEFT_ONE, "LOC_TRIAL_DAY_LEFT_ONE",
+             L"Trial: 1 day left · Buy full version", L"试用还剩 1 天 · 购买完整版"},
+            {LOC_TOOLTIP, "LOC_TOOLTIP", L"MouseFix — click to configure",
+             L"MouseFix — 点一下查看设置"},
+            {LOC_FILTERING_PAUSED, "LOC_FILTERING_PAUSED",
+             L"Filtering paused — trial ended", L"试用已过期，过滤已暂停"},
+            {LOC_TOOLTIP_TRIAL_ENDED, "LOC_TOOLTIP_TRIAL_ENDED",
+             L"MouseFix — trial ended, click to buy", L"MouseFix — 试用已结束，点击购买"},
+            {LOC_ALREADY_RUNNING_TEXT, "LOC_ALREADY_RUNNING_TEXT",
+             L"MouseFix is already running. Click the tray icon to open its menu.",
+             L"MouseFix 已经在运行，点一下托盘图标打开菜单。"},
+            {LOC_LINK_OPEN_FAILED, "LOC_LINK_OPEN_FAILED", L"Could not open the link.",
+             L"无法打开链接。"},
+            {LOC_SETTINGS_SAVE_FAILED, "LOC_SETTINGS_SAVE_FAILED",
+             L"Couldn't save your settings. Your change works for now, but it may be lost "
+             L"when you restart MouseFix. Error code: %lu",
+             L"设置未能保存。本次调整现在生效，但重启 MouseFix 后可能丢失。错误码：%lu"},
+            {LOC_SETTINGS_READ_FAILED_TITLE, "LOC_SETTINGS_READ_FAILED_TITLE",
+             L"Some settings couldn't be read", L"部分设置无法读取"},
+            {LOC_TRIAL_EXPIRED_TEXT, "LOC_TRIAL_EXPIRED_TEXT",
+             L"Your trial has ended. Buy in the Microsoft Store, then restart MouseFix to "
+             L"resume filtering.",
+             L"试用已结束。在 Microsoft Store 购买后，重启 MouseFix 即可恢复过滤。"},
+            {LOC_REVIEW_TEXT, "LOC_REVIEW_TEXT",
+             L"If it has caught the accidental double-clicks, would you leave a Store review?",
+             L"如果它帮你拦截了误双击，愿意在商店留个评价吗？"},
+            {LOC_ERROR_TITLE, "LOC_ERROR_TITLE", L"Error", L"错误"},
+            {LOC_ERR_LOGGER_INIT, "LOC_ERR_LOGGER_INIT", L"Failed to initialize logger",
+             L"日志记录器初始化失败"},
+        };
+
+        for (int lang = 0; lang < 2; lang++)
+        {
+            loc_set_language(lang);
+            for (int i = 0; i < (int)(sizeof(expected) / sizeof(expected[0])); i++)
+            {
+                const wchar_t *want = lang == 0 ? expected[i].en : expected[i].zh;
+                char msg[96];
+                snprintf(msg, ARRAYSIZE(msg), "%s %s", expected[i].name, lang == 0 ? "EN" : "ZH");
+                CHECK(wcscmp(loc_str(expected[i].id), want) == 0, msg);
+            }
+        }
+        loc_set_language(-1);
+    }
+
+    /* Copy spec §3/§6: every LocId exists in both languages, never uses an
+       ASCII "..." where the UI convention is the U+2026 ellipsis, and consumes
+       the same printf arguments in the same order in both languages. The
+       per-id CHECKs name the table slot so a failure points at the id without
+       printing the whole table. */
+    TEST("Every localized string is non-empty and keeps the same format arguments");
+    {
+        wchar_t en_sig[64];
+        wchar_t zh_sig[64];
+
+        for (int id = 0; id < LOC_COUNT; id++)
+        {
+            const wchar_t *en;
+            const wchar_t *zh;
+            char msg[96];
+
+            loc_set_language(0);
+            en = loc_str((LocId)id);
+            loc_set_language(1);
+            zh = loc_str((LocId)id);
+
+            snprintf(msg, ARRAYSIZE(msg), "id %d (EN) is non-empty and has no ASCII ellipsis", id);
+            CHECK(en[0] != L'\0' && wcsstr(en, L"...") == NULL, msg);
+            snprintf(msg, ARRAYSIZE(msg), "id %d (ZH) is non-empty and has no ASCII ellipsis", id);
+            CHECK(zh[0] != L'\0' && wcsstr(zh, L"...") == NULL, msg);
+
+            format_specifier_signature(en, en_sig, ARRAYSIZE(en_sig));
+            format_specifier_signature(zh, zh_sig, ARRAYSIZE(zh_sig));
+            snprintf(msg, ARRAYSIZE(msg), "id %d has the same EN/ZH format signature", id);
+            CHECK(wcscmp(en_sig, zh_sig) == 0, msg);
+        }
+
+        /* Prove the parser itself: an all-empty signature would make the loop
+           above pass vacuously, and a swapped type order must be detected. */
+        format_specifier_signature(L"Left (%d ms)", en_sig, ARRAYSIZE(en_sig));
+        CHECK(wcscmp(en_sig, L"d|") == 0, "the format parser extracts the conversion type");
+        format_specifier_signature(L"输入%s的阈值（%d–%d 毫秒）：", zh_sig, ARRAYSIZE(zh_sig));
+        CHECK(wcscmp(zh_sig, L"s|d|d|") == 0, "the format parser keeps type order and count");
+        format_specifier_signature(L"%s %d", en_sig, ARRAYSIZE(en_sig));
+        format_specifier_signature(L"%d %s", zh_sig, ARRAYSIZE(zh_sig));
+        CHECK(wcscmp(en_sig, zh_sig) != 0, "a swapped type order changes the signature");
         loc_set_language(-1);
     }
 
@@ -856,6 +1112,37 @@ int main(void)
 
         CHECK(!loc_format_trial_text(NULL, ARRAYSIZE(buf), 7), "NULL buffer reports failure");
         CHECK(!loc_format_trial_text(buf, 0, 7), "zero capacity reports failure");
+        loc_set_language(-1);
+    }
+
+    /* Copy spec §3.4/§4: a non-positive remainder renders the "ends today"
+       copy, which has no %d, so the formatter must take the no-vararg path
+       instead of printing a negative or zero count. */
+    TEST("Trial label treats zero and negative days as ends today");
+    {
+        wchar_t buf[64];
+        loc_set_language(0);
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 0) &&
+                  wcscmp(buf, L"Trial ends today · Buy full version") == 0,
+              "EN zero days is ends today");
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), -1) &&
+                  wcscmp(buf, L"Trial ends today · Buy full version") == 0,
+              "EN negative days is ends today");
+        CHECK(context_menu_format_trial_text(buf, ARRAYSIZE(buf), 0) &&
+                  wcscmp(buf, L"Trial ends today · Buy full version") == 0,
+              "the context-menu wrapper delegates the zero-day copy");
+        loc_set_language(1);
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), 0) &&
+                  wcscmp(buf, L"试用今天结束 · 购买完整版") == 0,
+              "ZH zero days is ends today");
+        CHECK(loc_format_trial_text(buf, ARRAYSIZE(buf), -1) &&
+                  wcscmp(buf, L"试用今天结束 · 购买完整版") == 0,
+              "ZH negative days is ends today");
+        {
+            wchar_t tiny[8];
+            CHECK(!loc_format_trial_text(tiny, ARRAYSIZE(tiny), 0),
+                  "the no-arg ends-today copy still reports a buffer too small");
+        }
         loc_set_language(-1);
     }
 

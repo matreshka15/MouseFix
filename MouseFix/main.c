@@ -250,7 +250,7 @@ static bool InitializeApp(void)
 	// Initialize logger (only in Debug mode)
 	if (!logger_init(&g_app.logger, LOG_LEVEL_INFO, "mouse_debouncer.log"))
 	{
-		MessageBox(NULL, L"Failed to initialize logger", L"Error", MB_OK | MB_ICONERROR);
+		MessageBox(NULL, loc_str(LOC_ERR_LOGGER_INIT), loc_str(LOC_ERROR_TITLE), MB_OK | MB_ICONERROR);
 		return false;
 	}
 

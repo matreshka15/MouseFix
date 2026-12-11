@@ -194,7 +194,7 @@ static bool about_create_children(AboutWindowState *state, HINSTANCE instance)
 	state->buttons[0] = CreateWindowExW(0, L"BUTTON", loc_str(LOC_ABOUT_COPY_DIAG),
 										WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
 										0, 0, 0, 0, hwnd, (HMENU)ID_ABOUT_COPY, instance, NULL);
-	state->buttons[1] = CreateWindowExW(0, L"BUTTON", loc_str(LOC_HELP_ISSUES),
+	state->buttons[1] = CreateWindowExW(0, L"BUTTON", loc_str(LOC_ABOUT_EMAIL_FEEDBACK),
 										WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
 										0, 0, 0, 0, hwnd, (HMENU)ID_ABOUT_ISSUES, instance, NULL);
 	/* Tab order is copy -> issues -> store. The store button exists only for
@@ -252,7 +252,7 @@ static void about_layout_controls(AboutWindowState *state, HWND hwnd)
 	   the buttons that exist are measured; button_count tells the layout
 	   helper whether the rightmost button is store or issues. */
 	widths[0] = about_button_width(state, loc_str(LOC_ABOUT_COPY_DIAG));
-	widths[1] = about_button_width(state, loc_str(LOC_HELP_ISSUES));
+	widths[1] = about_button_width(state, loc_str(LOC_ABOUT_EMAIL_FEEDBACK));
 	if (button_count == 3)
 		widths[2] = about_button_width(state, loc_str(LOC_ABOUT_OPEN_STORE));
 	else

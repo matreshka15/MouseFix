@@ -84,7 +84,8 @@ static void AddThresholdMenuItems(HMENU hMenu, MouseButton button, const int *th
 	for (int i = 0; i < threshold_count; i++)
 	{
 		wchar_t threshold_text[THRESHOLD_TEXT_BUFFER_SIZE];
-		StringCchPrintf(threshold_text, THRESHOLD_TEXT_BUFFER_SIZE, L"%dms", thresholds[i]);
+		StringCchPrintf(threshold_text, THRESHOLD_TEXT_BUFFER_SIZE,
+						loc_str(LOC_THRESHOLD_VALUE_FMT), thresholds[i]);
 
 		UINT flags = MF_BYPOSITION | MF_STRING;
 		if (current_threshold == (uint32_t)thresholds[i])
