@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://apps.microsoft.com/detail/9PD5WFXK17TT">
+  <a href="https://apps.microsoft.com/detail/9PD5WFXK17TT?cid=readme-zh">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/store-badge-zh-light.svg">
       <img src="assets/store-badge-zh-dark.svg" alt="从微软商店获取 MouseFix" height="56">
@@ -43,9 +43,9 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 
 系统要求：Windows 10 版本 1809（build 17763）及以上，64 位系统（x64 或 ARM64）。
 
-| | [微软商店](https://apps.microsoft.com/detail/9PD5WFXK17TT) | 自己编译 |
+| | [微软商店](https://apps.microsoft.com/detail/9PD5WFXK17TT?cid=readme-zh) | 自己编译 |
 | :--- | :--- | :--- |
-| 多少钱 | ¥12.9，可试用 | 免费 |
+| 多少钱 | $2.99，可试用 | 免费 |
 | 签名 | 微软签过名，SmartScreen 不拦 | 没有签名，可能提示未知发布者 |
 | 装和卸 | 交给 Windows | 自己找个目录放，不想要了自己删 |
 | 更新 | 自动 | 每个新版自己重编 |

@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://apps.microsoft.com/detail/9PD5WFXK17TT">
+  <a href="https://apps.microsoft.com/detail/9PD5WFXK17TT?cid=readme-en">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/store-badge-en-light.svg">
       <img src="assets/store-badge-en-dark.svg" alt="Get MouseFix from Microsoft Store" height="56">
@@ -43,7 +43,7 @@ Drag/long-press protection is the one exception. When a press is held for more t
 
 Requires Windows 10 version 1809 (build 17763) or later, 64-bit (x64 or ARM64).
 
-| | [Microsoft Store](https://apps.microsoft.com/detail/9PD5WFXK17TT) | Build from source |
+| | [Microsoft Store](https://apps.microsoft.com/detail/9PD5WFXK17TT?cid=readme-en) | Build from source |
 | :--- | :--- | :--- |
 | Price | $2.99, trial available | Free |
 | Signing | Microsoft-signed, so SmartScreen stays quiet | Unsigned; SmartScreen may warn |
