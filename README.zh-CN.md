@@ -1,4 +1,9 @@
-<h1 align="center">MouseFix</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-lockup-dark.png">
+    <img src="assets/logo-lockup-light.png" alt="MouseFix" width="360">
+  </picture>
+</p>
 
 <p align="center">
   别急着换鼠标。它只是微动老了。
@@ -13,9 +18,9 @@
   </a>
 </p>
 
-<p align="center"><a href="README.md">English →</a></p>
+<p align="center"><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.es.md">Español</a> · <a href="README.ru.md">Русский</a></p>
 
-<img src="assets/hero-zh.jpg" alt="MouseFix" width="100%">
+<img src="assets/readme-hero-zh.jpg" alt="MouseFix：点一下，还是一下。" width="100%">
 
 ## 鼠标老化的样子
 
@@ -69,7 +74,7 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 
 也可以用 legacy 版本：[Releases](https://github.com/matreshka15/MouseFix/releases/tag/v1.0.4) 里的 v1.0.4（[x64](https://github.com/matreshka15/MouseFix/releases/download/v1.0.4/MouseFix-x64.exe)、[x86](https://github.com/matreshka15/MouseFix/releases/download/v1.0.4/MouseFix-x86.exe)），独立 exe，下载下来双击就能跑。
 
-## 阈值和预设
+## 从预设开始
 
 | 预设 | 按键阈值 | 滚轮阈值 |
 | :--- | ---: | ---: |
@@ -83,7 +88,7 @@ MouseFix 在 Windows 接收鼠标消息之前进行拦截：多余的抖动信�
 
 前台是管理员权限窗口时，MouseFix 会直接放行拖拽/长按松开。Windows 不允许普通权限进程往更高权限窗口补发输入，硬压住松开会让窗口以为按键一直按着。点击和滚轮过滤仍然工作。
 
-<img src="assets/presets-zh.jpg" alt="MouseFix 阈值预设" width="100%">
+<img src="assets/presets.jpg" alt="MouseFix 阈值预设" width="100%">
 
 上手不需要理解参数：从三组预设里选一个，窗口关掉就生效。数值调大，过滤更彻底，快速连点可能被一并拦截；调小则更跟手，但会漏过少量抖动。不满意再在预设基础上微调一两个档位即可。
 

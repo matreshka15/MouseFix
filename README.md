@@ -1,4 +1,9 @@
-<h1 align="center">MouseFix</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-lockup-dark.png">
+    <img src="assets/logo-lockup-light.png" alt="MouseFix" width="360">
+  </picture>
+</p>
 
 <p align="center">
   Your mouse isn't broken. The switch is.
@@ -13,9 +18,9 @@
   </a>
 </p>
 
-<p align="center"><a href="README.zh-CN.md">中文说明 →</a></p>
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.es.md">Español</a> · <a href="README.ru.md">Русский</a></p>
 
-<img src="assets/hero.jpg" alt="MouseFix" width="100%">
+<img src="assets/readme-hero-en.jpg" alt="MouseFix: one click stays one click." width="100%">
 
 ## Signs of a worn mouse
 
@@ -69,7 +74,7 @@ Settings live in `HKCU\Software\MouseFix`.
 
 There's also a legacy build: v1.0.4 on the [Releases](https://github.com/matreshka15/MouseFix/releases/tag/v1.0.4) page ([x64](https://github.com/matreshka15/MouseFix/releases/download/v1.0.4/MouseFix-x64.exe), [x86](https://github.com/matreshka15/MouseFix/releases/download/v1.0.4/MouseFix-x86.exe)), standalone exes you download and run.
 
-## Thresholds and presets
+## Start with a preset
 
 | Preset | Buttons | Wheel |
 | :--- | ---: | ---: |
@@ -83,7 +88,7 @@ Since 1.0.9, drag/long-press protection (Smart Drag) can be switched on or off p
 
 When the foreground app runs as administrator, MouseFix lets the drag/long-press release through. Windows does not allow a normal-integrity process to inject input into a higher-integrity window, and holding that release would leave the button stuck. Click and wheel filtering still work.
 
-<img src="assets/presets-en.jpg" alt="MouseFix threshold presets" width="100%">
+<img src="assets/presets.jpg" alt="MouseFix threshold presets" width="100%">
 
 Start with one of the three presets. If the double-clicks stop, you're done. Raise the value and filtering gets stricter, though a deliberate fast double-click may get swallowed. Lower it and clicks stay snappy, but some chatter slips through. Fine-tune from there if you need to.
 
