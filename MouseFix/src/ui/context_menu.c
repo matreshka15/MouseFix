@@ -1,7 +1,7 @@
 #include "context_menu.h"
 #include "../../menu_ids.h"
-#include "../../version.h"
 #include "../utils/localization.h"
+#include "ui_format.h"
 #include <strsafe.h>
 
 // Constants
@@ -36,15 +36,12 @@ int context_menu_threshold_value(MouseButton button, int index)
 	}
 }
 
-// Format the trial label into the caller's 64-char-or-larger buffer. The old
-// 32-char threshold buffer truncated the English copy, so callers must check
-// this result instead of inserting whatever StringCchPrintf left behind.
+// Thin wrapper kept for the existing menu callers: the singular/plural choice
+// lives in the localization layer (loc_format_trial_text), so this function no
+// longer carries any copy or grammar logic of its own.
 bool context_menu_format_trial_text(wchar_t *out, size_t cap, int days)
 {
-	if (!out || cap == 0)
-		return false;
-
-	return SUCCEEDED(StringCchPrintf(out, cap, loc_str(LOC_TRIAL_DAYS_LEFT), days));
+	return loc_format_trial_text(out, cap, days);
 }
 
 // Filtering runs only while the trial is live. EXPIRED means the hook passes
@@ -54,8 +51,8 @@ bool context_menu_filtering_available(StoreLicenseState state)
 	return state != STORE_LICENSE_EXPIRED;
 }
 
-// The ids whose handlers change filtering behaviour. Reset Statistics, About,
-// Help, the Store entry, Trial Buy and Exit stay usable when filtering pauses.
+// The ids whose handlers change filtering behaviour. Reset session stats, About,
+// Trial Buy and Exit stay usable when filtering pauses.
 bool context_menu_is_filtering_command(UINT id)
 {
 	if (id == IDM_TOGGLE_ENABLE)
@@ -87,7 +84,8 @@ static void AddThresholdMenuItems(HMENU hMenu, MouseButton button, const int *th
 	for (int i = 0; i < threshold_count; i++)
 	{
 		wchar_t threshold_text[THRESHOLD_TEXT_BUFFER_SIZE];
-		StringCchPrintf(threshold_text, THRESHOLD_TEXT_BUFFER_SIZE, L"%dms", thresholds[i]);
+		StringCchPrintf(threshold_text, THRESHOLD_TEXT_BUFFER_SIZE,
+						loc_str(LOC_THRESHOLD_VALUE_FMT), thresholds[i]);
 
 		UINT flags = MF_BYPOSITION | MF_STRING;
 		if (current_threshold == (uint32_t)thresholds[i])
@@ -132,7 +130,7 @@ static void AddSmartDragToggle(HMENU hMenu, MouseButton button, bool enabled)
 }
 
 // Create and populate menu items
-bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce, const StoreLicenseInfo *license)
+bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce, const StoreLicenseInfo *license, uint64_t cumulative_blocks)
 {
 	if (!manager || !debounce)
 		return false;
@@ -148,8 +146,6 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 	   would otherwise change settings nobody is honouring. */
 	bool filtering = context_menu_filtering_available(license ? license->state : STORE_LICENSE_UNKNOWN);
 
-	wchar_t buffer[STATISTICS_BUFFER_SIZE];
-	uint32_t total_blocks = debounce_get_total_blocks(debounce);
 	DebounceButtonConfig configs[MOUSE_BUTTON_COUNT];
 	for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
 		configs[i] = debounce_get_button_config(debounce, (MouseButton)i);
@@ -183,10 +179,32 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 		InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 	}
 
-	// Add general statistics
+	// Cumulative entry: clickable since 1.0.15 (Spec §3) and opens the
+	// statistics window. The count is user-locale grouped and carries no unit
+	// of its own; the localized format string supplies any wording.
 	bool is_enabled = debounce_is_any_monitored(debounce);
-	StringCchPrintf(buffer, STATISTICS_BUFFER_SIZE, loc_str(LOC_TOTAL_BLOCKED), total_blocks);
-	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, buffer);
+	wchar_t cumulative_text[STATISTICS_BUFFER_SIZE];
+	wchar_t stats_text[STATISTICS_BUFFER_SIZE];
+	bool stats_label_ok =
+		ui_format_count(cumulative_text, ARRAYSIZE(cumulative_text), cumulative_blocks, NULL);
+	stats_label_ok = stats_label_ok &&
+		SUCCEEDED(StringCchPrintfW(stats_text, ARRAYSIZE(stats_text), loc_str(LOC_STATS_MENU_FMT),
+								   cumulative_text));
+	if (!stats_label_ok)
+	{
+		/* Bad locale data must not blank the row: retry the localized format with
+		   the ungrouped raw count, and if even that cannot fit, show the raw digits. */
+		if (FAILED(StringCchPrintfW(cumulative_text, ARRAYSIZE(cumulative_text), L"%llu",
+									(unsigned long long)cumulative_blocks)) ||
+			FAILED(StringCchPrintfW(stats_text, ARRAYSIZE(stats_text), loc_str(LOC_STATS_MENU_FMT),
+									cumulative_text)))
+		{
+			StringCchPrintfW(stats_text, ARRAYSIZE(stats_text), L"%llu",
+							 (unsigned long long)cumulative_blocks);
+		}
+	}
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING,
+			   IDM_OPEN_STATS, stats_text);
 
 	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
@@ -358,27 +376,10 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 
 	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
-	// Add About submenu. The only link is the Store page; it must not send
-	// users to the free repository, and nothing else leaves the machine.
-	HMENU hAbout = CreatePopupMenu();
-
-	wchar_t version_text[64];
-	StringCchPrintf(version_text, 64, L"v%d.%d.%d", APP_VERSION_MAJOR, APP_VERSION_MINOR, APP_VERSION_PATCH);
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, IDM_ABOUT_VERSION, version_text);
-
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_TAGLINE));
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_PRIVACY));
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_HELP_ISSUES, loc_str(LOC_HELP_ISSUES));
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_HELP_EMAIL, loc_str(LOC_HELP_EMAIL));
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
-
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING, IDM_ABOUT_OPEN_STORE, loc_str(LOC_ABOUT_STORE));
-
-	InsertMenu(hAbout, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING | MF_GRAYED, 0, loc_str(LOC_ABOUT_COPYRIGHT));
-
-	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_POPUP, (UINT_PTR)hAbout, loc_str(LOC_ABOUT));
+	// About is a single entry that opens the native about window (Spec §3);
+	// the version, links and copyright now live in that window, not the menu.
+	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_STRING,
+			   IDM_ABOUT_DIALOG, loc_str(LOC_ABOUT_MENU));
 
 	InsertMenu(manager->menu, MENU_APPEND_POSITION, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
@@ -389,12 +390,12 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 }
 
 // Show context menu at specified position
-bool context_menu_show(ContextMenuManager *manager, HWND hwnd, int x, int y, DebounceManager *debounce, const StoreLicenseInfo *license)
+bool context_menu_show(ContextMenuManager *manager, HWND hwnd, int x, int y, DebounceManager *debounce, const StoreLicenseInfo *license, uint64_t cumulative_blocks)
 {
 	if (!manager || !hwnd)
 		return false;
 
-	if (!context_menu_create(manager, debounce, license))
+	if (!context_menu_create(manager, debounce, license, cumulative_blocks))
 		return false;
 
 	SetForegroundWindow(hwnd);

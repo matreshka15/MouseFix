@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MouseFix 隐私政策 / Privacy Policy</title>
-<meta name="description" content="MouseFix 不收集数据、不需要账号；通过 Windows 商店接口查询许可证状态。MouseFix collects no data and requires no account; it checks the Store license through Windows.">
+<meta name="description" content="MouseFix 不收集数据、不上传数据、不需要账号；启动时通过 Windows 商店接口读取一次许可证，该接口可能联网。MouseFix collects no data and uploads none; it reads the Store license once at startup through Windows.">
 <style>
   :root {
     --bg: #ffffff;
@@ -101,12 +101,12 @@
 
 <header>
   <h1>MouseFix 隐私政策</h1>
-  <p class="meta">生效日期：2026 年 12 月 9 日 · 版本 1.4</p>
+  <p class="meta">生效日期：2026 年 12 月 11 日 · 版本 1.5</p>
   <p class="lang"><a href="#zh">中文</a><a href="#en">English</a></p>
 </header>
 
 <div class="lede">
-  <p><strong>三句话：</strong>MouseFix 不收集你的数据，不直接联网，不需要账号。</p>
+  <p><strong>三句话：</strong>MouseFix 不收集你的数据，不主动上传，也不需要账号。</p>
   <p>它会读鼠标按键的类型、时间和光标位置，只为了判断一次点击是不是抖动；读完就丢，不记录、不上传、不截屏。</p>
   <p>设置存在你自己的电脑上：商店版卸载时由 Windows 删除，便携版需要手动删掉 <code>HKCU\Software\MouseFix</code>。</p>
 </div>
@@ -115,7 +115,7 @@
 
 <h2>一、这份政策管什么</h2>
 <p>MouseFix（以下简称「本应用」）是运行在 Windows 上的托盘工具，用来过滤鼠标微动老化产生的误双击、滚轮反向和拖拽断触。本政策适用于 Microsoft Store 版本和便携版，两者功能相同。</p>
-<p>开发者：Hank Li。联系邮箱：<a href="mailto:matreshka999@icloud.com">matreshka999@icloud.com</a>。</p>
+<p>开发者：Hank Li（CodingTech）。联系邮箱：<a href="mailto:matreshka999@icloud.com">matreshka999@icloud.com</a>。</p>
 
 <h2>二、不收集什么</h2>
 <p>本应用没有账号系统，没有登录，没有遥测、统计、崩溃上报，也没有广告 SDK 或任何第三方组件。具体来说：</p>
@@ -124,7 +124,7 @@
   <li>不生成设备标识、安装标识或用户标识。</li>
   <li>不记录你使用电脑的习惯、使用时长或应用清单。</li>
   <li>不采集剪贴板、文件、屏幕内容或键盘输入。</li>
-  <li>不向任何服务器发送数据，包括开发者自己的服务器。</li>
+  <li>不主动向开发者或第三方服务器发送数据；启动时的许可证查询由 Windows 商店接口完成，该接口可能联网。</li>
 </ul>
 
 <h2>三、全局鼠标钩子读什么</h2>
@@ -136,17 +136,18 @@
   <li>光标在屏幕上的坐标。</li>
   <li>该事件是否由其他程序模拟注入（用于跳过模拟输入，避免干扰自动化工具）。</li>
 </ul>
-<p>这些字段只在内存里参与一次判断：间隔是否短于阈值、滚轮是否在几十毫秒内反向、按住时间和移动距离是否构成拖拽。判断完立即丢弃，不写入磁盘，不形成历史记录，也不包含你点了界面上的哪个控件、点了什么内容、在哪个窗口里点。</p>
+<p>这些字段只在内存里参与一次判断：间隔是否短于阈值、滚轮是否在几十毫秒内反向、按住时间和移动距离是否构成拖拽或长按。判断完立即丢弃，不写入磁盘，不形成历史记录，也不包含你点了界面上的哪个控件、点了什么内容、在哪个窗口里点。</p>
 <p>拖拽松开需要补发时，本应用会瞬时读取光标下目标窗口所在进程的完整性级别，并与自身比较，用来判断这次补发是否会被 Windows 拒绝；该结果只在内存里用于这一次判断，不记录、不上传。</p>
 <p>本应用只监听鼠标，不安装键盘钩子，不读取键盘输入。</p>
 <p>本应用不截屏，不读取窗口标题，不读取控件内容，不向其他进程注入代码。</p>
 
 <h2>四、拦下的事件和统计</h2>
-<p>托盘菜单顶部会显示「已经拦下多少事件」。这个数字只存在内存里，退出即清零，也可以手动点「清零统计」清零。它不包含事件内容，也不上传。另有一个累计拦截次数用于判断是否展示评分提示，写在当前用户的注册表里，同样不包含事件内容。</p>
-<p>拖拽保护会短暂压住一次松开事件（150–165 毫秒），确认后面没有连续抖动后，再通过 Windows 的 <code>SendInput</code> 接口补发这次松开。补发的是你原本就按下并松开的那个按键，不包含额外信息。当前台窗口的管理员权限高于 MouseFix 时，拖拽保护会直接放行松开，避免 Windows 拒绝补发后留下按键一直按着的状态。</p>
+<p>托盘菜单显示<strong>累计拦截</strong>次数，点一下即可打开统计窗口；统计窗口同时显示本次运行被拦截的事件与累计拦截。累计数字用于托盘菜单和统计窗口的展示，也用于判断是否展示评分提示，写在当前用户的注册表里；本次运行的计数只存在内存里，退出即清零。两者都不包含事件内容，也不上传。</p>
+<p>「重置本次统计」只清本次运行的计数，保留累计数字。</p>
+<p>拖拽/长按保护会短暂压住一次松开事件（150–165 毫秒）：长按超过 200 毫秒或拖动时触发；确认后面没有连续抖动后，再通过 Windows 的 <code>SendInput</code> 接口补发这次松开。补发的是你原本就按下并松开的那个按键，不包含额外信息。当前台窗口的管理员权限高于 MouseFix 时，拖拽/长按保护会直接放行松开，避免 Windows 拒绝补发后留下按键一直按着的状态。</p>
 
 <h2>五、设置存在哪里</h2>
-<p>设置包括：每个按键的阈值、每个按键是否启用、每个按键的拖拽保护是否开启。它们写在当前用户的注册表项：</p>
+<p>设置包括：每个按键的阈值、每个按键是否启用、每个按键的拖拽/长按保护是否开启。它们写在当前用户的注册表项：</p>
 <p><code>HKEY_CURRENT_USER\Software\MouseFix</code></p>
 <p>不包含任何个人信息。卸载方式不同，清理方式也不同：</p>
 <ul>
@@ -157,7 +158,7 @@
 
 <h2>六、网络</h2>
 <p>MouseFix 不自己上传数据。它只在启动时通过 Windows 商店接口读取一次许可证，运行期间不再复查；在商店购买后，需要重启 MouseFix 才会恢复过滤。这个系统接口可能联网，但不会带上鼠标事件、按键内容或个人信息。没有检查更新、云同步、远程配置或埋点，断网和联网时过滤功能一样。</p>
-<p>只有你主动选择商店、GitHub 或邮件链接时，Windows 才会打开对应应用。</p>
+<p>只有你主动选择商店或邮件链接时，Windows 才会打开对应应用。</p>
 
 <h2>七、儿童</h2>
 <p>本应用不收集任何人的数据，也不区分年龄，因此不涉及儿童个人信息的收集或使用。</p>
@@ -177,18 +178,18 @@
 
 <header>
   <h1>MouseFix Privacy Policy</h1>
-  <p class="meta">Effective 9 December 2026 · Version 1.4</p>
+  <p class="meta">Effective 11 December 2026 · Version 1.5</p>
 </header>
 
 <div class="lede">
-  <p><strong>In three sentences:</strong> MouseFix collects nothing, connects to nothing, and requires no account.</p>
+  <p><strong>In three sentences:</strong> MouseFix collects nothing, uploads nothing, and requires no account.</p>
   <p>It reads the mouse button type, event time and cursor position only to decide whether a click is a bounce. The data is used in memory and discarded. Nothing is logged, uploaded or screenshotted.</p>
   <p>Settings stay on your PC: the Store version has them removed when you uninstall, while the portable build needs <code>HKCU\Software\MouseFix</code> deleted by hand.</p>
 </div>
 
 <h2>1. Scope</h2>
 <p>MouseFix (the "app") is a Windows tray utility that filters false double-clicks, wheel reversals and dropped drags caused by worn mouse switches. This policy covers both the Microsoft Store version and the portable build; they work the same way.</p>
-<p>Developer: Hank Li. Contact: <a href="mailto:matreshka999@icloud.com">matreshka999@icloud.com</a>.</p>
+<p>Developer: Hank Li (CodingTech). Contact: <a href="mailto:matreshka999@icloud.com">matreshka999@icloud.com</a>.</p>
 
 <h2>2. What the app does not collect</h2>
 <p>There is no account system, no sign-in, no telemetry, no analytics, no crash reporting, no advertising SDK and no third-party component. Specifically, the app does not collect:</p>
@@ -197,7 +198,7 @@
   <li>Device, installation or user IDs.</li>
   <li>Your habits, usage time or the list of apps you run.</li>
   <li>Clipboard contents, files, screen contents or keyboard input.</li>
-  <li>Anything sent to any server, including the developer's own.</li>
+  <li>Anything uploaded by the app itself, including to the developer's own servers; the startup Store license check goes through the Windows Store API, which may use the network.</li>
 </ul>
 
 <h2>3. What the global mouse hook reads</h2>
@@ -209,17 +210,18 @@
   <li>Cursor position on screen.</li>
   <li>Whether the event was injected by another program (used to skip synthetic input so automation tools are not disturbed).</li>
 </ul>
-<p>These fields are used once, in memory, to decide whether the gap between presses is too short, whether the wheel reversed within a few dozen milliseconds, and whether hold time and pointer movement add up to a drag. Then they are discarded. Nothing is written to disk, no history is kept, and the app does not know which control you clicked or in which window.</p>
+<p>These fields are used once, in memory, to decide whether the gap between presses is too short, whether the wheel reversed within a few dozen milliseconds, and whether hold time and pointer movement add up to a drag or a long press. Then they are discarded. Nothing is written to disk, no history is kept, and the app does not know which control you clicked or in which window.</p>
 <p>When a drag release has to be re-injected, the app briefly reads the integrity level of the process that owns the target window under the cursor and compares it with its own, only to decide whether Windows would allow that injection. The result is used once, in memory; it is not recorded or uploaded.</p>
 <p>The app listens to the mouse only. It installs no keyboard hook and reads no keystrokes.</p>
 <p>It takes no screenshots, reads no window titles or control contents, and injects no code into other processes.</p>
 
 <h2>4. Blocked-event count</h2>
-<p>The tray menu shows how many events have been blocked. That number lives in memory, resets when the app exits, and can be cleared with "Reset Statistics". It contains no event data and is never uploaded. A separate cumulative blocked count, used only to decide when to show the review prompt, is stored in the current user's registry key; it also contains no event data.</p>
-<p>Drag protection briefly holds back a release event (150–165 ms), confirms that no burst of bounces follows, then re-issues that release through the Windows <code>SendInput</code> API. It re-issues the button you actually pressed and released, and carries no additional information. When the foreground window has a higher administrator integrity level than MouseFix, the release passes through untouched so Windows cannot leave the button held.</p>
+<p>The tray menu shows the <strong>Cumulative blocked</strong> count; clicking it opens the Blocking statistics window, which shows both <strong>Blocked this session</strong> and <strong>Cumulative blocked</strong>. The cumulative number is used for the tray menu and the statistics window, and to decide whether to show the review prompt; it is stored in the current user's registry key. The session count lives in memory and is cleared when the app exits. Neither contains event data, and neither is uploaded.</p>
+<p>Reset session stats clears only this session and keeps the cumulative total.</p>
+<p>Drag/long-press protection briefly holds back a release event (150–165 ms) when a press is held for more than 200 ms or you drag; it then confirms that no burst of bounces follows and re-issues that release through the Windows <code>SendInput</code> API. It re-issues the button you actually pressed and released, and carries no additional information. When the foreground window has a higher administrator integrity level than MouseFix, the release passes through untouched so Windows cannot leave the button held.</p>
 
 <h2>5. Where settings are stored</h2>
-<p>The settings are: the threshold for each button, whether each button is enabled, and whether drag protection is on for each button. They are written to the current user's registry key:</p>
+<p>The settings are: the threshold for each button, whether each button is enabled, and whether drag/long-press protection is on for each button. They are written to the current user's registry key:</p>
 <p><code>HKEY_CURRENT_USER\Software\MouseFix</code></p>
 <p>No personal data is stored there. Cleanup depends on how the app was installed:</p>
 <ul>
@@ -230,7 +232,7 @@
 
 <h2>6. Network</h2>
 <p>MouseFix uploads no data itself. It reads the license through the Windows Store API once, when it starts; there are no runtime re-checks. Buying in the Store does not take effect while the app is running, so restart MouseFix to resume filtering. That system API may use the network, but it carries no mouse events, button data or personal information. There is no update checker, cloud sync, remote configuration or analytics; filtering works the same online and offline.</p>
-<p>Windows opens a Store, GitHub or mail app only when you choose that link.</p>
+<p>Windows opens a Store or mail app only when you choose that link.</p>
 
 <h2>7. Children</h2>
 <p>The app collects no one's data and does not distinguish by age, so it does not collect or use children's personal information.</p>
@@ -247,7 +249,7 @@
 </section>
 
 <footer>
-  <p>MouseFix · © 2026 Hank Li · <a href="mailto:matreshka999@icloud.com">matreshka999@icloud.com</a></p>
+  <p>MouseFix · © 2026 CodingTech · <a href="mailto:matreshka999@icloud.com">matreshka999@icloud.com</a></p>
 </footer>
 
 </main>

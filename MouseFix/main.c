@@ -25,8 +25,12 @@
 #include "src/core/time_manager.h"
 #include "src/ui/tray_icon.h"
 #include "src/ui/shell_worker.h"
+#include "src/ui/about_window.h"
 #include "src/ui/context_menu.h"
+#include "src/ui/stats_window.h"
+#include "src/ui/ui_format.h"
 #include "src/ui/ui_geometry.h"
+#include "src/ui/ui_theme.h"
 #include "src/utils/logger.h"
 #include "src/utils/localization.h"
 #include "src/utils/store_license.h"
@@ -77,7 +81,7 @@ typedef struct
 	StoreLicenseInfo license;
 	StoreQueryWatch license_watch;  // the startup query, pending until answered or timed out
 	HANDLE license_thread;
-	uint64_t cumulative_blocks;    // filtered clicks, survives "Reset Statistics"
+	uint64_t cumulative_blocks;    // filtered clicks, survives "Reset session stats"
 	uint64_t last_seen_blocks;     // debouncer total at the last sample
 	bool review_prompted;          // persisted, shown once ever
 	bool review_shown_this_run;    // guard against a double prompt in one run
@@ -142,8 +146,6 @@ static AppState g_app = {0};
 #define STORE_PAGE_URL L"https://apps.microsoft.com/detail/9PD5WFXK17TT"
 #define TRIAL_PURCHASE_URL L"ms-windows-store://pdp/?ProductId=9PD5WFXK17TT"
 #define REVIEW_URL L"ms-windows-store://review/?ProductId=9PD5WFXK17TT"
-#define SUPPORT_ISSUES_URL L"https://github.com/matreshka15/MouseFix/issues"
-#define SUPPORT_EMAIL_URL L"mailto:matreshka999@icloud.com?subject=MouseFix%20support"
 #define LICENSE_STARTUP_QUERY_TIMEOUT_MS 15000
 
 // Balloon identity: the worker posts the tag back with the result so only a
@@ -153,6 +155,7 @@ static AppState g_app = {0};
 #define BALLOON_TAG_FIRST_RUN 1
 #define BALLOON_TAG_TRIAL_EXPIRED 2
 #define BALLOON_TAG_ALREADY_RUNNING 3
+#define BALLOON_TAG_ABOUT_COPY 4
 
 // Function declarations
 static LRESULT CALLBACK WindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -163,7 +166,11 @@ static void ShutdownApp(void);
 static void ShutdownAppInternal(bool ending_session);
 static InstanceResult ActivateExistingInstance(void);
 static void ShowContextMenu(const HWND hWnd, const int x, const int y);
-static void OpenStorePage(void);
+static void ShowAboutDialog(void);
+static void ShowStatsWindow(void);
+static void CaptureStatsSnapshot(StatsSnapshot *out);
+static bool ResetStatistics(void *ctx, StatsSnapshot *next);
+static void CopyDiagnosticsText(void);
 static void CDECL ShowErrorMessageBox(LPCWSTR message, ...);
 static void ToggleEnableAll(void);
 static void ToggleButton(MouseButton button);
@@ -243,7 +250,7 @@ static bool InitializeApp(void)
 	// Initialize logger (only in Debug mode)
 	if (!logger_init(&g_app.logger, LOG_LEVEL_INFO, "mouse_debouncer.log"))
 	{
-		MessageBox(NULL, L"Failed to initialize logger", L"Error", MB_OK | MB_ICONERROR);
+		MessageBox(NULL, loc_str(LOC_ERR_LOGGER_INIT), loc_str(LOC_ERROR_TITLE), MB_OK | MB_ICONERROR);
 		return false;
 	}
 
@@ -585,6 +592,10 @@ static void HandleShellResult(WPARAM kind, LPARAM packed)
 			g_app.trial_expired_notified = true;
 			SaveSettings();
 		}
+		else if (tag == BALLOON_TAG_ABOUT_COPY)
+		{
+			/* Informational only: a clipboard copy has no state to persist. */
+		}
 		break;
 	case SHELL_JOB_OPEN_URL:
 		if (!ok)
@@ -804,28 +815,7 @@ typedef struct
 	HWND hOK;
 	HWND hCancel;
 	HFONT hFont;
-	bool font_owned;
 } InputBoxState;
-
-static HFONT create_input_font(UINT dpi, bool *owned)
-{
-	NONCLIENTMETRICSW metrics;
-	ZeroMemory(&metrics, sizeof(metrics));
-	metrics.cbSize = sizeof(metrics);
-	if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics),
-								   &metrics, 0, dpi))
-	{
-		HFONT font = CreateFontIndirectW(&metrics.lfMessageFont);
-		if (font)
-		{
-			*owned = true;
-			return font;
-		}
-	}
-
-	*owned = false;
-	return (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-}
 
 static void apply_input_font(InputBoxState *state)
 {
@@ -929,16 +919,13 @@ static LRESULT CALLBACK InputBoxProc(HWND hWnd, UINT message, WPARAM wParam, LPA
 						 suggested.bottom - suggested.top,
 						 SWP_NOZORDER | SWP_NOACTIVATE);
 
-			bool new_font_owned = false;
-			HFONT new_font = create_input_font(state->dpi, &new_font_owned);
+			HFONT new_font = ui_theme_create_font(state->dpi, 12, FW_NORMAL);
 			if (new_font)
 			{
 				HFONT old_font = state->hFont;
-				bool old_font_owned = state->font_owned;
 				state->hFont = new_font;
-				state->font_owned = new_font_owned;
 				apply_input_font(state);
-				if (old_font_owned && old_font)
+				if (old_font)
 					DeleteObject(old_font);
 			}
 			layout_input_controls(state);
@@ -1008,8 +995,10 @@ static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial
 				 layout.window.right, layout.window.bottom,
 				 SWP_NOZORDER | SWP_NOACTIVATE);
 
+	/* WM_DPICHANGED can arrive while the window is being positioned below,
+	   so keep a font the handler already created instead of leaking it. */
 	if (!state.hFont)
-		state.hFont = create_input_font(dpi, &state.font_owned);
+		state.hFont = ui_theme_create_font(dpi, 12, FW_NORMAL);
 	state.hLabel = CreateWindowExW(0, L"STATIC", prompt,
 								   WS_CHILD | WS_VISIBLE | SS_LEFT,
 								   0, 0, 0, 0,
@@ -1029,7 +1018,7 @@ static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial
 
 	if (!state.hLabel || !state.hEdit || !state.hOK || !state.hCancel)
 	{
-		if (state.font_owned && state.hFont)
+		if (state.hFont)
 			DeleteObject(state.hFont);
 		DestroyWindow(hWnd);
 		return false;
@@ -1072,7 +1061,7 @@ static bool InputBox(LPCWSTR prompt, LPWSTR buffer, int buffer_size, int initial
 		}
 	}
 
-	if (state.font_owned && state.hFont)
+	if (state.hFont)
 		DeleteObject(state.hFont);
 
 	return state.ok_pressed;
@@ -1313,19 +1302,14 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		return 0;
 
 	case WM_COMMAND:
-		if (LOWORD(wParam) == IDM_ABOUT_OPEN_STORE)
+		if (LOWORD(wParam) == IDM_ABOUT_DIALOG)
 		{
-			OpenStorePage();
+			ShowAboutDialog();
 			return 0;
 		}
-		if (LOWORD(wParam) == IDM_HELP_ISSUES)
+		if (LOWORD(wParam) == IDM_OPEN_STATS)
 		{
-			RequestOpenUrl(SUPPORT_ISSUES_URL);
-			return 0;
-		}
-		if (LOWORD(wParam) == IDM_HELP_EMAIL)
-		{
-			RequestOpenUrl(SUPPORT_EMAIL_URL);
+			ShowStatsWindow();
 			return 0;
 		}
 		if (LOWORD(wParam) == IDM_TRIAL_BUY)
@@ -1354,13 +1338,14 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		}
 		if (LOWORD(wParam) == IDM_RESET_STATS)
 		{
-			debounce_reset_statistics(&g_app.debounce);
-			// The debouncer's counters start again at zero. Drop the sampling
-			// baseline too, or the first blocks after a reset are lost.
-			g_app.last_seen_blocks = 0;
-#ifndef NDEBUG
-			LOG_INFO(&g_app.logger, "Statistics reset");
-#endif
+			/* Reset the session counters, then let an already-open statistics
+			   window render the empty state in place (Spec §5 D7): the tray
+			   menu can run while that window's modal loop is up. */
+			StatsSnapshot snapshot;
+
+			ResetStatistics(NULL, NULL);
+			CaptureStatsSnapshot(&snapshot);
+			stats_window_refresh_if_open(&snapshot);
 			return 0;
 		}
 		if (LOWORD(wParam) == IDM_PRESET_DEFAULT)
@@ -1536,8 +1521,275 @@ static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 	SetForegroundWindow(hWnd);
 	/* The menu is a modal surface: the review prompt must wait for it. */
 	g_app.modal_depth++;
-	context_menu_show(&g_app.context_menu, hWnd, x, y, &g_app.debounce, &g_app.license);
+	context_menu_show(&g_app.context_menu, hWnd, x, y, &g_app.debounce, &g_app.license,
+					  g_app.cumulative_blocks);
 	g_app.modal_depth--;
+}
+
+/* The About window's diagnostics text is fixed English support copy (Spec §7),
+   so every value below deliberately bypasses loc_str: the UI strings stay
+   localizable, the pasted support text does not. */
+typedef LONG (WINAPI *RtlGetVersionFn)(OSVERSIONINFOW *);
+
+static const wchar_t *DiagnosticsArchitecture(void)
+{
+#if defined(_M_ARM64)
+	return L"ARM64";
+#elif defined(_M_IX86)
+	return L"x86";
+#else
+	return L"x64";
+#endif
+}
+
+/* "10.0.22631": GetVersionEx would lie behind the compatibility shims, so read
+   the real build through RtlGetVersion. It is resolved dynamically so the
+   product keeps its existing import libraries. */
+static void DiagnosticsWindowsVersion(wchar_t *out, size_t cap)
+{
+	FARPROC proc = NULL;
+	RtlGetVersionFn rtl_get_version = NULL;
+	OSVERSIONINFOW info;
+	HMODULE ntdll;
+
+	if (!out || cap == 0)
+		return;
+	out[0] = L'\0';
+
+	ntdll = GetModuleHandleW(L"ntdll.dll");
+	if (ntdll)
+		proc = GetProcAddress(ntdll, "RtlGetVersion");
+	/* Copy the function pointer instead of casting it, which would trip the
+	   unsafe-conversion warning at /W4. */
+	CopyMemory(&rtl_get_version, &proc, sizeof(rtl_get_version));
+
+	ZeroMemory(&info, sizeof(info));
+	info.dwOSVersionInfoSize = sizeof(info);
+	if (rtl_get_version && rtl_get_version(&info) == 0 &&
+		SUCCEEDED(StringCchPrintfW(out, cap, L"%lu.%lu.%lu", info.dwMajorVersion,
+								   info.dwMinorVersion, info.dwBuildNumber)))
+		return;
+	StringCchCopyW(out, cap, L"unknown");
+}
+
+/* Fixed English preset names from Spec §7; the menu labels stay localized. */
+static const wchar_t *DiagnosticsPresetName(void)
+{
+	if (debounce_matches_preset(&g_app.debounce, &DEBOUNCE_PRESETS[DEBOUNCE_PRESET_DEFAULT]))
+		return L"Default (50ms)";
+	if (debounce_matches_preset(&g_app.debounce, &DEBOUNCE_PRESETS[DEBOUNCE_PRESET_OFFICE]))
+		return L"Office (60ms)";
+	if (debounce_matches_preset(&g_app.debounce, &DEBOUNCE_PRESETS[DEBOUNCE_PRESET_STRICT]))
+		return L"Strict (40ms)";
+	return L"Custom";
+}
+
+/* APP_VERSION_STRING is an ANSI literal (the .rc uses it too); the UI
+   diagnostics and version line need the same numbers as wide text. */
+static void FormatAppVersion(wchar_t *out, size_t cap)
+{
+	if (!out || cap == 0)
+		return;
+	StringCchPrintfW(out, cap, L"%d.%d.%d", APP_VERSION_MAJOR, APP_VERSION_MINOR,
+					 APP_VERSION_PATCH);
+}
+
+static void DiagnosticsLicenseName(wchar_t *out, size_t cap)
+{
+	if (!out || cap == 0)
+		return;
+	out[0] = L'\0';
+
+	switch (g_app.license.state)
+	{
+	case STORE_LICENSE_FULL:
+		StringCchCopyW(out, cap, L"Full");
+		break;
+	case STORE_LICENSE_TRIAL:
+		if (g_app.license.days_remaining == 1)
+			StringCchPrintfW(out, cap, L"Trial (1 day left)");
+		else
+			StringCchPrintfW(out, cap, L"Trial (%d days left)", g_app.license.days_remaining);
+		break;
+	case STORE_LICENSE_EXPIRED:
+		StringCchCopyW(out, cap, L"Expired");
+		break;
+	case STORE_LICENSE_UNKNOWN:
+	default:
+		StringCchCopyW(out, cap, L"Unknown");
+		break;
+	}
+}
+
+/* Assemble the Spec §7 support text and copy it. The balloon reports the
+   outcome; a failed format is treated as a failed copy. */
+static void CopyDiagnosticsText(void)
+{
+	UiDiagnostics diag;
+	wchar_t version[16];
+	wchar_t windows_version[32];
+	wchar_t license[64];
+	wchar_t text[1024];
+	bool copied;
+
+	ZeroMemory(&diag, sizeof(diag));
+	FormatAppVersion(version, ARRAYSIZE(version));
+	DiagnosticsWindowsVersion(windows_version, ARRAYSIZE(windows_version));
+	DiagnosticsLicenseName(license, ARRAYSIZE(license));
+
+	diag.version = version;
+	diag.channel = store_license_has_package_identity() ? L"Microsoft Store" : L"Portable";
+	diag.arch = DiagnosticsArchitecture();
+	diag.windows_version = windows_version;
+	diag.preset = DiagnosticsPresetName();
+	diag.license = license;
+	/* Expired pauses filtering even when the buttons still look enabled. */
+	diag.filtering_enabled = context_menu_filtering_available(g_app.license.state) &&
+							 debounce_is_any_monitored(&g_app.debounce);
+	diag.session_total = debounce_get_total_blocks(&g_app.debounce);
+	diag.cumulative_total = g_app.cumulative_blocks;
+	for (int i = 0; i < DEBOUNCE_BLOCK_TYPE_COUNT; i++)
+		diag.type_counts[i] = debounce_get_type_blocks(&g_app.debounce, (DebounceBlockType)i);
+	for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+		diag.button_counts[i] = debounce_get_button_blocks(&g_app.debounce, (MouseButton)i);
+
+	copied = ui_format_diagnostics(text, ARRAYSIZE(text), &diag) && ui_theme_copy_text(text);
+	if (copied)
+		RequestBalloon(BALLOON_TAG_ABOUT_COPY, LOC_ABOUT_WINDOW_TITLE, LOC_ABOUT_COPY_DONE, NIIF_INFO);
+	else
+		RequestBalloon(BALLOON_TAG_ABOUT_COPY, LOC_ABOUT_WINDOW_TITLE, LOC_ABOUT_COPY_FAILED, NIIF_WARNING);
+}
+
+/* Assemble the snapshot the statistics window renders. Everything it shows
+   comes from here, so the menu entry and the window cannot disagree. */
+static void CaptureStatsSnapshot(StatsSnapshot *out)
+{
+	if (!out)
+		return;
+	ZeroMemory(out, sizeof(*out));
+	out->session_total = debounce_get_total_blocks(&g_app.debounce);
+	out->cumulative_total = g_app.cumulative_blocks;
+	for (int i = 0; i < DEBOUNCE_BLOCK_TYPE_COUNT; i++)
+		out->type_counts[i] = debounce_get_type_blocks(&g_app.debounce, (DebounceBlockType)i);
+	for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
+		out->button_counts[i] = debounce_get_button_blocks(&g_app.debounce, (MouseButton)i);
+	/* Expired pauses filtering even when the buttons still look enabled. */
+	out->filtering_enabled = context_menu_filtering_available(g_app.license.state) &&
+							 debounce_is_any_monitored(&g_app.debounce);
+}
+
+/* The one reset path, shared by the tray menu item and the statistics window's
+   reset button. Only the session counters restart at zero; the persisted
+   cumulative total (and the review trigger that reads it) is untouched. */
+static bool ResetStatistics(void *ctx, StatsSnapshot *next)
+{
+	(void)ctx;
+	debounce_reset_statistics(&g_app.debounce);
+	/* Drop the sampling baseline too, or the first blocks after a reset are
+	   lost from the cumulative total. */
+	g_app.last_seen_blocks = 0;
+#ifndef NDEBUG
+	LOG_INFO(&g_app.logger, "Statistics reset");
+#endif
+	if (next)
+		CaptureStatsSnapshot(next);
+	return true;
+}
+
+/* Open the statistics window. A second command while the local modal loop runs
+   brings the open window forward instead of opening a duplicate. */
+static void ShowStatsWindow(void)
+{
+	StatsSnapshot snapshot;
+
+	if (g_app.modal_depth > 0)
+	{
+		stats_window_focus_existing();
+		return;
+	}
+
+	CaptureStatsSnapshot(&snapshot);
+	g_app.modal_depth++;
+	if (!stats_window_show(g_app.hWnd, &snapshot, ResetStatistics, NULL))
+		LOG_ERROR(&g_app.logger, "Failed to open the statistics window");
+	g_app.modal_depth--;
+}
+
+/* Open the About window and run the action it returns. A second command while
+   the local modal loop runs brings the open window forward instead of opening
+   a duplicate. */
+static void ShowAboutDialog(void)
+{
+	wchar_t version[16];
+	wchar_t version_line[128];
+	wchar_t trial_line[128];
+	const wchar_t *channel;
+	const wchar_t *trial = NULL;
+	AboutWindowInfo info;
+	AboutAction action;
+
+	if (g_app.modal_depth > 0)
+	{
+		about_window_focus_existing();
+		return;
+	}
+
+	version_line[0] = L'\0';
+	trial_line[0] = L'\0';
+	channel = store_license_has_package_identity() ? loc_str(LOC_ABOUT_CHANNEL_STORE)
+												  : loc_str(LOC_ABOUT_CHANNEL_PORTABLE);
+	FormatAppVersion(version, ARRAYSIZE(version));
+	ui_format_version_line(version_line, ARRAYSIZE(version_line),
+						   loc_str(LOC_ABOUT_VERSION_FMT), version, channel);
+
+	/* TRIAL reuses the plural-aware formatter; EXPIRED has its own menu string. */
+	if (g_app.license.state == STORE_LICENSE_TRIAL)
+	{
+		if (loc_format_trial_text(trial_line, ARRAYSIZE(trial_line), g_app.license.days_remaining))
+			trial = trial_line;
+	}
+	else if (g_app.license.state == STORE_LICENSE_EXPIRED)
+	{
+		if (SUCCEEDED(StringCchCopyW(trial_line, ARRAYSIZE(trial_line),
+								 loc_str(LOC_TRIAL_EXPIRED_MENU))))
+			trial = trial_line;
+	}
+
+	info.version_line = version_line;
+	info.trial_line = trial;
+	/* D5: the store entry point only appears for the trial/expired states. */
+	info.show_store = (g_app.license.state == STORE_LICENSE_TRIAL ||
+					   g_app.license.state == STORE_LICENSE_EXPIRED);
+
+	g_app.modal_depth++;
+	action = about_window_show(g_app.hWnd, &info);
+	g_app.modal_depth--;
+
+	/* WM_ENDSESSION can tear the app down inside the window's modal loop. */
+	if (g_app.shut_down)
+		return;
+
+	switch (action)
+	{
+	case ABOUT_ACTION_COPY_DIAGNOSTICS:
+		CopyDiagnosticsText();
+		break;
+	case ABOUT_ACTION_EMAIL_FEEDBACK:
+	{
+		wchar_t url[128];
+		if (ui_format_support_mail_url(url, ARRAYSIZE(url), version))
+			RequestOpenUrl(url);
+		else
+			ShowErrorMessageBox(loc_str(LOC_LINK_OPEN_FAILED));
+		break;
+	}
+	case ABOUT_ACTION_OPEN_STORE:
+		RequestOpenUrl(STORE_PAGE_URL);
+		break;
+	case ABOUT_ACTION_NONE:
+	default:
+		break;
+	}
 }
 
 // Read the license outside the UI thread, once at startup. A Store call that
@@ -1564,11 +1816,6 @@ static void RequestLicenseQuery(void)
 	g_app.license.days_remaining = 0;
 	PostMessage(g_app.hWnd, WM_MOUSEFIX_LICENSE,
 				(WPARAM)g_app.license.state, (LPARAM)g_app.license.days_remaining);
-}
-
-static void OpenStorePage(void)
-{
-	RequestOpenUrl(STORE_PAGE_URL);
 }
 
 // Open the trial-purchase page (used when the trial has ended or is running).

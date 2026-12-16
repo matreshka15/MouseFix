@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 /* Fold the debouncer's current total into the persisted cumulative count.
-   "Reset Statistics" zeroes the debouncer's own counters but must not lose the
+   "Reset session stats" zeroes the debouncer's own counters but must not lose the
    history the review trigger counts: an observed total that went backwards
    means the user reset, so only the baseline moves and nothing is added.
    Pure so the unit test can pin both the normal and the reset case. */
