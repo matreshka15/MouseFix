@@ -41,7 +41,7 @@ Drag protection is the one exception. When you release a drag, it can take 150â€
 
 ## Install
 
-Requires Windows 10 or later, 64-bit (x64 or ARM64).
+Requires Windows 10 version 1809 (build 17763) or later, 64-bit (x64 or ARM64).
 
 | | [Microsoft Store](https://apps.microsoft.com/detail/9PD5WFXK17TT) | Build from source |
 | :--- | :--- | :--- |
@@ -52,7 +52,7 @@ Requires Windows 10 or later, 64-bit (x64 or ARM64).
 | Startup | On by default; turn it off in `Settings > Apps > Startup` | Not registered; run `add_to_startup.ps1` once |
 | Best for | Installing once and forgetting about it | Reading the code, running your own build |
 
-Both columns come from the same codebase, and the Store build is compiled from this repository. Currently 1.0.13; see [CHANGELOG.md](CHANGELOG.md) for older changes.
+Both columns come from the same codebase, and the Store build is compiled from this repository. Currently 1.0.14; see [CHANGELOG.md](CHANGELOG.md) for older changes.
 
 <details>
 <summary>Build from source</summary>
@@ -90,6 +90,8 @@ Start with one of the three presets. If the double-clicks stop, you're done. Rai
 ## Troubleshooting
 
 **How do I quit MouseFix?** Right-click the tray icon and choose Exit. The process exits within a second, even if a Store license query never returns.
+
+**What happens when the trial ends?** Filtering pauses, and the tray menu and tooltip say so. Buy the full version in the Microsoft Store, then restart MouseFix to resume filtering.
 
 **One button still misbehaves, or I want to test without MouseFix.** Open the tray menu and choose "Disable All" to stop filtering, or turn drag protection off per button in the same menu. Both are remembered.
 

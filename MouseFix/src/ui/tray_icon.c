@@ -7,6 +7,9 @@
 
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
+/* Every Shell_NotifyIcon call in this file runs on the shell worker thread
+   (see tray_icon.h); the UI thread only calls tray_icon_init. */
+
 /* Load the icon on demand: remove/restore after an Explorer restart destroys
    the old handle, and add must put a real icon back. */
 static bool tray_icon_ensure_icon(TrayIconManager *manager)

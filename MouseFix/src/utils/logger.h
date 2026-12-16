@@ -39,15 +39,6 @@ void logger_cleanup(Logger *logger);
 // Log a message
 void logger_log(Logger *logger, LogLevel level, const char *file, int line, const char *format, ...);
 
-// Flush log buffer
-void logger_flush(Logger *logger);
-
-// Set log level
-void logger_set_level(const Logger *logger, LogLevel new_level);
-
-// Check if log level is enabled
-bool logger_is_enabled(const Logger *logger, LogLevel check_level);
-
 // Convenience macros
 #ifdef NDEBUG
 // Release mode: disable all logging for performance and simplicity

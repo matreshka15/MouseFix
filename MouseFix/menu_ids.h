@@ -4,6 +4,8 @@
 #define WM_NOTIFYICON (WM_USER + 1)
 #define WM_MOUSEFIX_SHOW (WM_USER + 2)
 #define WM_MOUSEFIX_LICENSE (WM_USER + 3)
+// Shell worker result: wParam = ShellJobKind, lParam = ok | (tag << 8)
+#define WM_MOUSEFIX_SHELL_RESULT (WM_USER + 4)
 #define IDM_EXIT (WM_USER + 10)
 #define IDM_TOGGLE_ENABLE (WM_USER + 11)
 #define IDM_RESET_STATS (WM_USER + 12)

@@ -42,12 +42,34 @@ static inline StoreLicenseState store_license_resolve(bool query_ok, bool is_act
 
 /* The Store license is read once at startup. If the single query has not
    answered within the timeout, the app stops waiting for it: the state stays
-   UNKNOWN (fail-open full) and a late result may still replace it. */
-static inline bool store_license_startup_query_expired(uint64_t now_ms,
-                                                       uint64_t started_ms,
-                                                       uint64_t timeout_ms)
+   UNKNOWN (fail-open full) and a late result may still replace it.
+
+   The watch is the state machine behind that timeout. Production drives it
+   from the real WM_TIMER case 3 (begin at request, give up on timeout, end on
+   the posted result), so the unit test pins the code the app actually runs
+   instead of a helper nobody calls. */
+typedef struct
 {
-	return (now_ms - started_ms) >= timeout_ms;
+	bool pending;
+	uint64_t started_ms;
+} StoreQueryWatch;
+
+static inline void store_query_watch_begin(StoreQueryWatch *watch, uint64_t now_ms)
+{
+	watch->pending = true;
+	watch->started_ms = now_ms;
+}
+
+static inline void store_query_watch_end(StoreQueryWatch *watch)
+{
+	watch->pending = false;
+}
+
+static inline bool store_query_watch_should_give_up(const StoreQueryWatch *watch,
+                                                    uint64_t now_ms,
+                                                    uint64_t timeout_ms)
+{
+	return watch->pending && (now_ms - watch->started_ms) >= timeout_ms;
 }
 
 #ifdef __cplusplus

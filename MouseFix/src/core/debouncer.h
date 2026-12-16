@@ -5,6 +5,7 @@
 #include <windows.h>
 #include "mouse_hook.h"
 #include "input_target.h"
+#include "time_manager.h"
 
 /* Default thresholds in ms, ordered like MouseButton (Left/Right/Middle/X1/X2/Wheel).
    This is the single source of truth for the fresh-install defaults: debounce_init
@@ -54,6 +55,10 @@ typedef struct
     uint32_t thresholdMs;
     uint32_t blocks;
     int32_t wheelDirection;
+    /* The last reversal inside the wheel threshold was blocked. The next wheel
+       event must follow the user again (a second reverse notch, or a step back
+       to the original direction) instead of being swallowed too. */
+    bool wheelReversalLatched;
     ButtonState state;
     bool isMonitored;
     bool smartDragEnabled;
@@ -76,7 +81,6 @@ typedef struct
        newer one (or reset its state) when the stalled SendInput finally
        completes. */
     uint32_t releaseSerial;
-    uint8_t _padding[1];
 } __declspec(align(64)) ButtonDebounceData;
 
 /* Cap on pending injected events. Only a drag release plus a replayed press
@@ -136,14 +140,19 @@ typedef struct
 {
     ButtonDebounceData buttons[MOUSE_BUTTON_COUNT];
     CRITICAL_SECTION cs;
-    uint8_t _padding2[16];
-    int64_t qpc_frequency;
-    bool qpc_available;
+
+    /* Shared with the mouse hook so production timestamps come from one QPC
+       source; NULL falls back to GetTickCount64()*1000. */
+    const TimeManager *time_source;
 
     /* Unit tests drive the deferred-release timer from a fixed clock instead
        of racing the real one. Production leaves use_test_time false. */
     uint64_t test_time_us;
     bool use_test_time;
+
+    /* A recovery batch the inject queue refused. The release timer retries it
+       on every tick until it is queued; UI thread only. */
+    bool recoveryPending;
 
     /* Injected input is sent from this thread, never from the hook callback:
        SendInput on the hook thread deadlocks the whole input queue. The
@@ -165,14 +174,22 @@ typedef struct
 } __declspec(align(64)) DebounceManager;
 
 bool debounce_init(DebounceManager *manager);
+/* Point the debouncer at the shared time source used by the hook. A NULL
+   source falls back to GetTickCount64()*1000; unit tests leave it unset and
+   drive debounce_get_timestamp from test_time_us instead. */
+void debounce_set_time_source(DebounceManager *manager, const TimeManager *time_source);
 void debounce_cleanup(DebounceManager *manager);
 bool debounce_stop(DebounceManager *manager, DWORD timeout_ms);
 void debounce_flush_all_ups(DebounceManager *manager);
 /* The desktop can come back with buttons the state machine still holds:
    the release happened while the session was locked, on the secure
    desktop, or during suspend. Queue one up for every held button and
-   reset the state so nothing is stuck down after unlock or resume. */
-void debounce_recover_from_lost_input(DebounceManager *manager);
+   reset the state so nothing is stuck down after unlock or resume.
+   Returns true when the whole batch of recovery UPs was queued and the
+   state was reset. False means the inject queue refused it: the state is
+   kept untouched and recoveryPending is set so the release timer retries
+   the batch until the worker drains the queue. */
+bool debounce_recover_from_lost_input(DebounceManager *manager);
 bool debounce_process_event(DebounceManager *manager, const MouseEvent *event);
 void debounce_set_smart_drag(DebounceManager *manager, MouseButton button, bool enabled);
 DebounceButtonConfig debounce_get_button_config(DebounceManager *manager, MouseButton button);
